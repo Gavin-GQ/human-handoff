@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import WebSocket from 'ws';
+import { loadConfig } from '../src/config.js';
+import { MockBrowserBridge } from '../src/demo/mock-bridge.js';
+import { HandoffServer } from '../src/server/handoff-server.js';
+import { detectFocusRegion, expandAndClampBox } from '../src/vision/detector.js';
+
+test('expandAndClampBox adds padding and clamps to viewport bounds', () => {
+  const viewport = { width: 1280, height: 720, dpr: 1, title: 'T', url: 'https://a.test' };
+  const box = expandAndClampBox({ x: 5, y: 10, width: 200, height: 100 }, viewport, 0.15);
+  assert.equal(box.x, 0);
+  assert.equal(box.y, 0);
+  assert.ok(box.width > 200 && box.width <= 1280);
+  assert.ok(box.height > 100 && box.height <= 720);
+});
+
+test('detectFocusRegion falls back to DOM heuristic when no API key is configured', async () => {
+  const config = loadConfig();
+  config.openaiApiKey = '';
+  const viewport = { width: 1280, height: 720, dpr: 1, title: 'T', url: 'https://a.test' };
+
+  const res = await detectFocusRegion('base64data', viewport, config, {
+    domFallbackBox: { x: 400, y: 200, width: 300, height: 220 },
+    hint: 'Need verification',
+  });
+
+  assert.equal(res.detected, true);
+  assert.equal(res.source, 'dom-heuristic');
+  assert.ok(res.box);
+  assert.ok(res.box.width >= 300);
+});
+
+test('HandoffServer end-to-end WebSocket streaming, pointer forwarding, and resume', async () => {
+  const config = loadConfig();
+  config.port = 0; // ephemeral free port
+  config.openaiApiKey = '';
+  config.notifications = {
+    barkUrl: '',
+    feishuWebhookUrl: '',
+    wecomWebhookUrl: '',
+    telegramBotToken: '',
+    telegramChatId: '',
+    genericWebhookUrl: '',
+  };
+
+  const server = new HandoffServer(config);
+  const bridge = new MockBrowserBridge();
+
+  try {
+    const { session, waitForCompletion } = await server.createHandoff(bridge, {
+      reason: 'Unit test verification handoff',
+      ttlSec: 30,
+    });
+
+    const port = server.getPort();
+    assert.ok(port > 0);
+    assert.equal(session.status, 'waiting');
+    assert.ok(session.handoffUrl.includes(`/h/${session.token}`));
+
+    // 1. Check H5 HTML page serves properly
+    const htmlRes = await fetch(`http://127.0.0.1:${port}/h/${session.token}`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.ok(html.includes('Human Handoff'));
+
+    // 2. Check session API does not leak token
+    const apiRes = await fetch(`http://127.0.0.1:${port}/api/session/${session.token}`);
+    assert.equal(apiRes.status, 200);
+    const apiData = (await apiRes.json()) as Record<string, unknown>;
+    assert.equal(apiData.token, undefined);
+    assert.equal(apiData.reason, 'Unit test verification handoff');
+
+    // 3. Connect WebSocket, receive init + frame, send pointer & key, then resume
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/handoff/${session.token}`);
+    let gotInit = false;
+    let gotFrame = false;
+
+    await new Promise<void>((resolve, reject) => {
+      ws.on('error', reject);
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8'));
+        if (msg.type === 'init') gotInit = true;
+        if (msg.type === 'frame') {
+          gotFrame = true;
+          ws.send(
+            JSON.stringify({
+              type: 'pointer',
+              event: { type: 'down', x: 512, y: 310, button: 'left' },
+            })
+          );
+          ws.send(
+            JSON.stringify({
+              type: 'pointer',
+              event: { type: 'move', x: 640, y: 310, button: 'left' },
+            })
+          );
+          ws.send(
+            JSON.stringify({
+              type: 'pointer',
+              event: { type: 'up', x: 640, y: 310, button: 'left' },
+            })
+          );
+          ws.send(JSON.stringify({ type: 'key', event: { type: 'text', text: '123456' } }));
+          ws.send(JSON.stringify({ type: 'action', action: 'resume', note: 'Verified by human' }));
+        }
+        if (msg.type === 'done') {
+          assert.equal(msg.status, 'resumed');
+          resolve();
+        }
+      });
+    });
+
+    const completed = await waitForCompletion();
+    assert.equal(gotInit, true);
+    assert.equal(gotFrame, true);
+    assert.equal(completed.status, 'resumed');
+    assert.equal(completed.note, 'Verified by human');
+    assert.equal(bridge.pointerEvents.length, 3);
+    assert.deepEqual(bridge.pointerEvents[0], { type: 'down', x: 512, y: 310, button: 'left' });
+    assert.deepEqual(bridge.keyEvents[0], { type: 'text', text: '123456' });
+  } finally {
+    await bridge.close();
+    await server.close();
+  }
+});

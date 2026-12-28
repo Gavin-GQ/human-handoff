@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Human Handoff · AI 极速接管</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #141b27;
+      --border: #243047;
+      --text: #eef3fb;
+      --muted: #8b9bb4;
+      --accent: #22c55e;
+      --accent-hover: #16a34a;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --blue: #3b82f6;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      overscroll-behavior: none;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      max-width: 720px;
+      margin: 0 auto;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      gap: 8px;
+    }
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--warn);
+      box-shadow: 0 0 8px var(--warn);
+    }
+    .dot.live { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+    .dot.done { background: var(--muted); box-shadow: none; }
+    .timer {
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      color: var(--warn);
+      background: rgba(245, 158, 11, 0.12);
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+    .mode-btn {
+      background: rgba(59, 130, 246, 0.16);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.35);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: var(--blue);
+      color: #fff;
+      border-color: var(--blue);
+    }
+    .reason-bar {
+      padding: 8px 14px;
+      font-size: 13px;
+      color: #dbe7f8;
+      background: #101622;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .reason-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(139, 155, 180, 0.15);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .stage-wrap {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      background: #070a10;
+      padding: 10px;
+    }
+    #stage {
+      max-width: 100%;
+      max-height: 100%;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      touch-action: none;
+      cursor: crosshair;
+      background: #111827;
+    }
+    .ripple {
+      position: fixed;
+      width: 28px;
+      height: 28px;
+      margin-left: -14px;
+      margin-top: -14px;
+      border-radius: 50%;
+      border: 2px solid #38bdf8;
+      background: rgba(56, 189, 248, 0.25);
+      pointer-events: none;
+      display: none;
+      z-index: 20;
+    }
+    .keyboard-drawer {
+      display: none;
+      padding: 8px 12px;
+      background: var(--card);
+      border-top: 1px solid var(--border);
+      gap: 6px;
+    }
+    .keyboard-drawer.open { display: flex; }
+    .keyboard-drawer input {
+      flex: 1;
+      background: #0b0f17;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 14px;
+      outline: none;
+    }
+    .keyboard-drawer button {
+      background: #233044;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .footer {
+      padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+      background: var(--card);
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+    }
+    .btn {
+      border: none;
+      border-radius: 10px;
+      padding: 13px 14px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.08s ease, opacity 0.15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      flex: 1;
+      background: var(--accent);
+      color: #052e16;
+    }
+    .btn-icon {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 13px 12px;
+      font-size: 14px;
+    }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.14);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      padding: 13px 12px;
+      font-size: 14px;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(11, 15, 23, 0.88);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      z-index: 30;
+    }
+    .overlay.show { display: flex; }
+    .overlay h2 { margin: 0 0 8px; font-size: 20px; }
+    .overlay p { margin: 0; color: var(--muted); font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="status-group">
+        <span id="dot" class="dot"></span>
+        <span id="statusText">正在连接...</span>
+        <span id="timer" class="timer">--:--</span>
+      </div>
+      <button id="modeBtn" class="mode-btn active" type="button">🎯 智能聚焦</button>
+    </header>
+
+    <div class="reason-bar">
+      <div id="reasonText" class="reason-text">加载任务信息中...</div>
+      <span id="sourceBadge" class="badge">Astra 6.3</span>
+    </div>
+
+    <main class="stage-wrap">
+      <canvas id="stage" width="640" height="400"></canvas>
+      <div id="overlay" class="overlay">
+        <h2 id="overlayTitle">已完成</h2>
+        <p id="overlayDesc">AI 已恢复执行，你可以关闭此页面。</p>
+      </div>
+    </main>
+
+    <div id="keyboardDrawer" class="keyboard-drawer">
+      <input id="textInput" type="text" placeholder="输入验证码或文字..." autocomplete="off" />
+      <button id="sendTextBtn" type="button">发送</button>
+      <button id="enterBtn" type="button">回车</button>
+      <button id="bkspBtn" type="button">退格</button>
+    </div>
+
+    <footer class="footer">
+      <button id="kbToggleBtn" class="btn btn-icon" type="button" title="键盘输入">⌨️</button>
+      <button id="cancelBtn" class="btn btn-danger" type="button">取消</button>
+      <button id="resumeBtn" class="btn btn-primary" type="button">✅ 我已完成，让 AI 继续</button>
+    </footer>
+  </div>
+
+  <div id="ripple" class="ripple"></div>
+
+  <script>
+    const token = location.pathname.split('/').pop();
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+    const dot = document.getElementById('dot');
+    const statusText = document.getElementById('statusText');
+    const timerEl = document.getElementById('timer');
+    const reasonText = document.getElementById('reasonText');
+    const sourceBadge = document.getElementById('sourceBadge');
+    const modeBtn = document.getElementById('modeBtn');
+    const ripple = document.getElementById('ripple');
+    const overlay = document.getElementById('overlay');
+    const overlayTitle = document.getElementById('overlayTitle');
+    const overlayDesc = document.getElementById('overlayDesc');
+    const resumeBtn = document.getElementById('resumeBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const kbToggleBtn = document.getElementById('kbToggleBtn');
+    const keyboardDrawer = document.getElementById('keyboardDrawer');
+    const textInput = document.getElementById('textInput');
+    const sendTextBtn = document.getElementById('sendTextBtn');
+    const enterBtn = document.getElementById('enterBtn');
+    const bkspBtn = document.getElementById('bkspBtn');
+
+    let session = null;
+    let smartFocus = true;
+    let latestImg = null;
+    let frameSize = { width: 1280, height: 720 };
+    let cropRect = { x: 0, y: 0, width: 1280, height: 720 };
+    let ws = null;
+    let isPointerDown = false;
+    let lastMoveSentAt = 0;
+
+    function computeCropRect() {
+      const vw = session?.viewport?.width || frameSize.width;
+      const vh = session?.viewport?.height || frameSize.height;
+      if (smartFocus && session?.focusBox) {
+        return {
+          x: Math.max(0, session.focusBox.x),
+          y: Math.max(0, session.focusBox.y),
+          width: Math.min(vw, session.focusBox.width),
+          height: Math.min(vh, session.focusBox.height),
+        };
+      }
+      return { x: 0, y: 0, width: vw, height: vh };
+    }
+
+    function renderFrame() {
+      if (!latestImg) return;
+      const vw = session?.viewport?.width || latestImg.naturalWidth;
+      const vh = session?.viewport?.height || latestImg.naturalHeight;
+      const scaleX = latestImg.naturalWidth / vw;
+      const scaleY = latestImg.naturalHeight / vh;
+
+      cropRect = computeCropRect();
+      const sx = cropRect.x * scaleX;
+      const sy = cropRect.y * scaleY;
+      const sw = cropRect.width * scaleX;
+      const sh = cropRect.height * scaleY;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const wrap = canvas.parentElement.getBoundingClientRect();
+      const availW = Math.max(200, wrap.width - 20);
+      const availH = Math.max(200, wrap.height - 20);
+      const aspect = cropRect.width / cropRect.height;
+
+      let cssW = availW;
+      let cssH = cssW / aspect;
+      if (cssH > availH) {
+        cssH = availH;
+        cssW = cssH * aspect;
+      }
+
+      canvas.style.width = `${Math.round(cssW)}px`;
+      canvas.style.height = `${Math.round(cssH)}px`;
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(latestImg, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    }
+
+    function clientToPageCoords(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      return {
+        x: Math.round(cropRect.x + nx * cropRect.width),
+        y: Math.round(cropRect.y + ny * cropRect.height),
+      };
+    }
+
+    function sendWs(msg) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(msg));
+      }
+    }
+
+    function showRipple(x, y, visible) {
+      if (!visible) {
+        ripple.style.display = 'none';
+        return;
+      }
+      ripple.style.left = `${x}px`;
+      ripple.style.top = `${y}px`;
+      ripple.style.display = 'block';
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      isPointerDown = true;
+      showRipple(e.clientX, e.clientY, true);
+      const pt = clientToPageCoords(e.clientX, e.clientY);
+      sendWs({ type: 'pointer', event: { type: 'down', x: pt.x, y: pt.y, button: 'left' } });
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!isPointerDown) return;
+      e.preventDefault();
+      showRipple(e.clientX, e.clientY, true);
+      const now = performance.now();
+      if (now - lastMoveSentAt < 16) return; // ~60fps smooth drag
+      lastMoveSentAt = now;
+      const pt = clientToPageCoords(e.clientX, e.clientY);
+      sendWs({ type: 'pointer', event: { type: 'move', x: pt.x, y: pt.y, button: 'left' } });
+    });
+
+    function endPointer(e) {
+      if (!isPointerDown) return;
+      e.preventDefault();
+      isPointerDown = false;
+      showRipple(0, 0, false);
+      const pt = clientToPageCoords(e.clientX, e.clientY);
+      sendWs({ type: 'pointer', event: { type: 'up', x: pt.x, y: pt.y, button: 'left' } });
+    }
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+
+    modeBtn.addEventListener('click', () => {
+      smartFocus = !smartFocus;
+      modeBtn.classList.toggle('active', smartFocus);
+      modeBtn.textContent = smartFocus ? '🎯 智能聚焦' : '🖥️ 全屏视图';
+      renderFrame();
+    });
+
+    kbToggleBtn.addEventListener('click', () => {
+      keyboardDrawer.classList.toggle('open');
+      if (keyboardDrawer.classList.contains('open')) textInput.focus();
+    });
+
+    sendTextBtn.addEventListener('click', () => {
+      if (!textInput.value) return;
+      sendWs({ type: 'key', event: { type: 'text', text: textInput.value } });
+      textInput.value = '';
+    });
+    enterBtn.addEventListener('click', () => sendWs({ type: 'key', event: { type: 'key', key: 'Enter' } }));
+    bkspBtn.addEventListener('click', () => sendWs({ type: 'key', event: { type: 'key', key: 'Backspace' } }));
+
+    function finish(action) {
+      resumeBtn.disabled = true;
+      cancelBtn.disabled = true;
+      sendWs({ type: 'action', action });
+      fetch(`/api/session/${token}/${action === 'resume' ? 'complete' : 'cancel'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }).catch(() => {});
+    }
+
+    resumeBtn.addEventListener('click', () => finish('resume'));
+    cancelBtn.addEventListener('click', () => finish('cancel'));
+
+    function showDone(status, durationMs) {
+      dot.className = 'dot done';
+      statusText.textContent = status === 'resumed' ? '已恢复 AI' : status === 'timeout' ? '已超时' : '已取消';
+      resumeBtn.disabled = true;
+      cancelBtn.disabled = true;
+      const sec = durationMs ? (durationMs / 1000).toFixed(1) : '';
+      if (status === 'resumed') {
+        overlayTitle.textContent = '✅ 验证已交接完成';
+        overlayDesc.textContent = sec ? `耗时 ${sec} 秒，AI 已继续执行后续任务。` : 'AI 已继续执行后续任务。';
+      } else if (status === 'timeout') {
+        overlayTitle.textContent = '⏱️ 接管链接已过期';
+        overlayDesc.textContent = '该一次性链接已失效，请等待 AI 发起新的接管请求。';
+      } else {
+        overlayTitle.textContent = '已取消接管';
+        overlayDesc.textContent = '已通知 AI 停止当前步骤。';
+      }
+      overlay.classList.add('show');
+    }
+
+    function startTimer() {
+      setInterval(() => {
+        if (!session) return;
+        const left = Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000));
+        const m = String(Math.floor(left / 60)).padStart(2, '0');
+        const s = String(left % 60).padStart(2, '0');
+        timerEl.textContent = `${m}:${s}`;
+      }, 500);
+    }
+
+    function connect() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws/handoff/${token}`);
+
+      ws.onopen = () => {
+        dot.className = 'dot live';
+        statusText.textContent = '实时连接中';
+      };
+
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'init') {
+          session = msg.session;
+          reasonText.textContent = session.reason || '请完成页面中的人工验证';
+          sourceBadge.textContent = session.detection?.model || session.detection?.source || 'ready';
+          if (!session.focusBox) {
+            smartFocus = false;
+            modeBtn.classList.remove('active');
+            modeBtn.textContent = '🖥️ 全屏视图';
+          }
+          startTimer();
+        } else if (msg.type === 'frame') {
+          frameSize = { width: msg.width, height: msg.height };
+          const img = new Image();
+          img.onload = () => {
+            latestImg = img;
+            renderFrame();
+          };
+          img.src = `data:image/jpeg;base64,${msg.data}`;
+        } else if (msg.type === 'done') {
+          showDone(msg.status, msg.durationMs);
+        }
+      };
+
+      ws.onclose = () => {
+        if (!overlay.classList.contains('show')) {
+          dot.className = 'dot done';
+          statusText.textContent = '连接已断开';
+        }
+      };
+    }
+
+    window.addEventListener('resize', renderFrame);
+    connect();
+  </script>
+</body>
+</html>

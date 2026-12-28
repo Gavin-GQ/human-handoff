@@ -1,0 +1,41 @@
+{
+  "name": "human-handoff",
+  "version": "0.1.0",
+  "description": "AI Agent Human-in-the-Loop (HITL) Remote Verification Handoff — MCP Server + Mobile H5 Smart-Focus Takeover",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "human-handoff-mcp": "dist/mcp/server.js",
+    "human-handoff-server": "dist/server/standalone.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev:mcp": "tsx src/mcp/server.ts",
+    "dev:server": "tsx src/server/standalone.ts",
+    "demo": "tsx src/demo/run-demo.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "mcp",
+    "ai-agent",
+    "human-in-the-loop",
+    "hitl",
+    "cdp",
+    "handoff",
+    "gpt-6.3-astra"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "dotenv": "^16.4.7",
+    "ws": "^8.18.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/ws": "^8.18.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

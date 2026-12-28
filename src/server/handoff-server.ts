@@ -1,0 +1,403 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocket, WebSocketServer } from 'ws';
+import type { AppConfig } from '../config.js';
+import { notifyHuman, type NotifyChannelResult } from '../notify/notifier.js';
+import type {
+  BoundingBox,
+  BrowserBridge,
+  HandoffSession,
+  HandoffStatus,
+  RemoteKeyEvent,
+  RemotePointerEvent,
+} from '../types.js';
+import { detectFocusRegion } from '../vision/detector.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+interface InternalSession {
+  data: HandoffSession;
+  bridge: BrowserBridge;
+  clients: Set<WebSocket>;
+  timer: NodeJS.Timeout;
+  resolveWait: (session: HandoffSession) => void;
+  promise: Promise<HandoffSession>;
+  screencastActive: boolean;
+}
+
+export interface CreateHandoffOptions {
+  reason: string;
+  ttlSec?: number;
+  manualBox?: BoundingBox | null;
+}
+
+export interface CreatedHandoff {
+  session: HandoffSession;
+  notifications: NotifyChannelResult[];
+  waitForCompletion: () => Promise<HandoffSession>;
+}
+
+export class HandoffServer {
+  private server: http.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private sessions = new Map<string, InternalSession>(); // keyed by token
+  private sessionsById = new Map<string, InternalSession>();
+  private htmlPath: string;
+  private actualPort: number;
+
+  constructor(private readonly config: AppConfig) {
+    this.actualPort = config.port;
+    // Resolve public/index.html both in src/ (tsx) and dist/ (compiled)
+    const candidate1 = path.resolve(__dirname, '../../public/index.html');
+    const candidate2 = path.resolve(process.cwd(), 'public/index.html');
+    this.htmlPath = fs.existsSync(candidate1) ? candidate1 : candidate2;
+  }
+
+  async start(): Promise<void> {
+    if (this.server) return;
+
+    this.server = http.createServer((req, res) => {
+      this.handleHttp(req, res).catch((err) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: (err as Error).message }));
+      });
+    });
+
+    this.wss = new WebSocketServer({ noServer: true });
+
+    this.server.on('upgrade', (req, socket, head) => {
+      const url = new URL(req.url || '/', 'http://localhost');
+      const match = url.pathname.match(/^\/ws\/handoff\/([a-f0-9]+)$/);
+      if (!match) {
+        socket.destroy();
+        return;
+      }
+      const token = match[1];
+      const internal = this.sessions.get(token);
+      if (!internal || this.isTerminal(internal.data.status)) {
+        socket.write('HTTP/1.1 410 Gone\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      this.wss!.handleUpgrade(req, socket, head, (ws) => {
+        this.attachClient(internal, ws);
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      this.server!.once('error', reject);
+      this.server!.listen(this.config.port, this.config.host, () => {
+        const addr = this.server!.address();
+        if (addr && typeof addr === 'object') {
+          this.actualPort = addr.port;
+        }
+        resolve();
+      });
+    });
+  }
+
+  getPort(): number {
+    return this.actualPort;
+  }
+
+  getBaseUrl(): string {
+    if (this.config.port === 0) {
+      return `http://127.0.0.1:${this.actualPort}`;
+    }
+    return this.config.publicUrl;
+  }
+
+  async createHandoff(
+    bridge: BrowserBridge,
+    options: CreateHandoffOptions
+  ): Promise<CreatedHandoff> {
+    await this.start();
+
+    const viewport = await bridge.getViewport();
+    const [screenshot, domBox] = await Promise.all([
+      bridge.captureScreenshot().catch(() => ''),
+      bridge.detectModalBoxHeuristic().catch(() => null),
+    ]);
+
+    const detection = await detectFocusRegion(screenshot, viewport, this.config, {
+      manualBox: options.manualBox,
+      domFallbackBox: domBox,
+      hint: options.reason,
+    });
+
+    const id = `hf_${crypto.randomBytes(6).toString('hex')}`;
+    const token = crypto.randomBytes(20).toString('hex');
+    const now = Date.now();
+    const ttlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const handoffUrl = `${this.getBaseUrl()}/h/${token}`;
+
+    const sessionData: HandoffSession = {
+      id,
+      token,
+      reason: options.reason,
+      status: 'waiting',
+      createdAt: now,
+      expiresAt: now + ttlMs,
+      handoffUrl,
+      viewport,
+      focusBox: detection.box,
+      detection,
+    };
+
+    let resolveWait!: (s: HandoffSession) => void;
+    const promise = new Promise<HandoffSession>((resolve) => {
+      resolveWait = resolve;
+    });
+
+    const timer = setTimeout(() => {
+      this.finishSession(token, 'timeout', 'Timed out waiting for human completion').catch(
+        () => {}
+      );
+    }, ttlMs);
+
+    const internal: InternalSession = {
+      data: sessionData,
+      bridge,
+      clients: new Set(),
+      timer,
+      resolveWait,
+      promise,
+      screencastActive: false,
+    };
+
+    this.sessions.set(token, internal);
+    this.sessionsById.set(id, internal);
+
+    const notifications = await notifyHuman(sessionData, this.config);
+
+    return {
+      session: { ...sessionData },
+      notifications,
+      waitForCompletion: () => promise,
+    };
+  }
+
+  getSessionById(id: string): HandoffSession | null {
+    const internal = this.sessionsById.get(id);
+    if (!internal) return null;
+    return { ...internal.data };
+  }
+
+  listSessions(): HandoffSession[] {
+    return Array.from(this.sessionsById.values()).map((s) => ({ ...s.data }));
+  }
+
+  private async handleHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url || '/', 'http://localhost');
+    const pathname = url.pathname;
+
+    if (req.method === 'GET' && pathname === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          activeSessions: Array.from(this.sessions.values()).filter(
+            (s) => !this.isTerminal(s.data.status)
+          ).length,
+          visionModel: this.config.visionModel,
+        })
+      );
+      return;
+    }
+
+    const pageMatch = pathname.match(/^\/h\/([a-f0-9]+)$/);
+    if (req.method === 'GET' && pageMatch) {
+      const html = fs.readFileSync(this.htmlPath, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(html);
+      return;
+    }
+
+    const infoMatch = pathname.match(/^\/api\/session\/([a-f0-9]+)$/);
+    if (req.method === 'GET' && infoMatch) {
+      const internal = this.sessions.get(infoMatch[1]);
+      if (!internal) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Session not found' }));
+        return;
+      }
+      const { token: _omit, ...safeSession } = internal.data;
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(safeSession));
+      return;
+    }
+
+    const actionMatch = pathname.match(/^\/api\/session\/([a-f0-9]+)\/(complete|cancel)$/);
+    if (req.method === 'POST' && actionMatch) {
+      const token = actionMatch[1];
+      const action = actionMatch[2];
+      const internal = this.sessions.get(token);
+      if (!internal) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Session not found' }));
+        return;
+      }
+      const body = await readJsonBody(req);
+      const status: HandoffStatus = action === 'complete' ? 'resumed' : 'cancelled';
+      const updated = await this.finishSession(
+        token,
+        status,
+        typeof body.note === 'string' ? body.note : undefined
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, status: updated.status, durationMs: updated.durationMs }));
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+  }
+
+  private attachClient(internal: InternalSession, ws: WebSocket): void {
+    internal.clients.add(ws);
+    if (internal.data.status === 'waiting') {
+      internal.data.status = 'connected';
+    }
+
+    const { token: _omit, ...safeSession } = internal.data;
+    ws.send(JSON.stringify({ type: 'init', session: safeSession }));
+
+    if (!internal.screencastActive) {
+      internal.screencastActive = true;
+      internal.bridge
+        .startScreencast((frame) => {
+          const payload = JSON.stringify({
+            type: 'frame',
+            data: frame.data,
+            width: frame.width,
+            height: frame.height,
+            ts: frame.timestamp,
+          });
+          for (const client of internal.clients) {
+            if (client.readyState === WebSocket.OPEN) {
+              client.send(payload);
+            }
+          }
+        })
+        .catch((err) => {
+          console.error('[handoff] Failed to start screencast:', (err as Error).message);
+        });
+    }
+
+    ws.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString('utf8'));
+        if (this.isTerminal(internal.data.status)) return;
+
+        if (msg.type === 'pointer' && msg.event) {
+          await internal.bridge.dispatchPointer(msg.event as RemotePointerEvent);
+        } else if (msg.type === 'key' && msg.event) {
+          await internal.bridge.dispatchKey(msg.event as RemoteKeyEvent);
+        } else if (msg.type === 'action') {
+          if (msg.action === 'resume') {
+            await this.finishSession(internal.data.token, 'resumed', msg.note);
+          } else if (msg.action === 'cancel') {
+            await this.finishSession(internal.data.token, 'cancelled', msg.note);
+          }
+        }
+      } catch (err) {
+        console.error('[handoff] WS message error:', (err as Error).message);
+      }
+    });
+
+    ws.on('close', () => {
+      internal.clients.delete(ws);
+      if (internal.clients.size === 0 && internal.screencastActive) {
+        internal.screencastActive = false;
+        internal.bridge.stopScreencast().catch(() => {});
+      }
+    });
+  }
+
+  private async finishSession(
+    token: string,
+    status: HandoffStatus,
+    note?: string
+  ): Promise<HandoffSession> {
+    const internal = this.sessions.get(token);
+    if (!internal) {
+      throw new Error('Session not found');
+    }
+    if (this.isTerminal(internal.data.status)) {
+      return { ...internal.data };
+    }
+
+    clearTimeout(internal.timer);
+    internal.data.status = status;
+    internal.data.note = note;
+    internal.data.durationMs = Date.now() - internal.data.createdAt;
+
+    if (internal.screencastActive) {
+      internal.screencastActive = false;
+      await internal.bridge.stopScreencast().catch(() => {});
+    }
+
+    const donePayload = JSON.stringify({
+      type: 'done',
+      status,
+      durationMs: internal.data.durationMs,
+    });
+    for (const client of internal.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(donePayload);
+        client.close();
+      }
+    }
+    internal.clients.clear();
+
+    const snapshot = { ...internal.data };
+    internal.resolveWait(snapshot);
+    return snapshot;
+  }
+
+  private isTerminal(status: HandoffStatus): boolean {
+    return status === 'resumed' || status === 'cancelled' || status === 'timeout';
+  }
+
+  async close(): Promise<void> {
+    for (const [token, internal] of this.sessions) {
+      if (!this.isTerminal(internal.data.status)) {
+        await this.finishSession(token, 'cancelled', 'Server shutting down').catch(() => {});
+      }
+    }
+    if (this.wss) {
+      this.wss.close();
+      this.wss = null;
+    }
+    if (this.server) {
+      await new Promise<void>((resolve) => this.server!.close(() => resolve()));
+      this.server = null;
+    }
+  }
+}
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 64 * 1024) req.destroy();
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        resolve({});
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
