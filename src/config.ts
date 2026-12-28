@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import os from 'node:os';
+import type { TunnelMode } from './tunnel/tunnel.js';
 
 dotenv.config();
 
@@ -11,6 +12,7 @@ export interface AppConfig {
   host: string;
   port: number;
   publicUrl: string;
+  tunnelMode: TunnelMode;
   sessionTtlSec: number;
   notifications: {
     barkUrl: string;
@@ -65,6 +67,11 @@ export function loadConfig(): AppConfig {
   const host = process.env.HANDOFF_HOST || '0.0.0.0';
   const rawPublicUrl = (process.env.HANDOFF_PUBLIC_URL || '').trim().replace(/\/+$/, '');
   const publicUrl = rawPublicUrl || `http://${getLanIpAddress()}:${port}`;
+  const rawTunnel = (process.env.HANDOFF_TUNNEL || 'off').trim().toLowerCase();
+  const tunnelMode: TunnelMode =
+    rawTunnel === 'auto' || rawTunnel === 'cloudflared' || rawTunnel === 'localhost-run'
+      ? rawTunnel
+      : 'off';
 
   return {
     visionModel: process.env.VISION_MODEL || 'gpt-6.3-astra',
@@ -74,6 +81,7 @@ export function loadConfig(): AppConfig {
     host,
     port,
     publicUrl,
+    tunnelMode,
     sessionTtlSec: Math.max(30, Number(process.env.HANDOFF_SESSION_TTL_SEC || 180)),
     notifications: {
       barkUrl: (process.env.BARK_URL || '').trim().replace(/\/+$/, ''),

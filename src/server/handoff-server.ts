@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { AppConfig } from '../config.js';
 import { notifyHuman, type NotifyChannelResult } from '../notify/notifier.js';
+import { startPublicTunnel, type ActiveTunnel } from '../tunnel/tunnel.js';
 import type {
   BoundingBox,
   BrowserBridge,
@@ -48,6 +49,7 @@ export class HandoffServer {
   private sessionsById = new Map<string, InternalSession>();
   private htmlPath: string;
   private actualPort: number;
+  private tunnel: ActiveTunnel | null = null;
 
   constructor(private readonly config: AppConfig) {
     this.actualPort = config.port;
@@ -99,6 +101,14 @@ export class HandoffServer {
         resolve();
       });
     });
+
+    if (this.config.tunnelMode !== 'off' && !process.env.HANDOFF_PUBLIC_URL) {
+      try {
+        this.tunnel = await startPublicTunnel(this.actualPort, this.config.tunnelMode);
+      } catch (err) {
+        console.error('[tunnel] Failed to start public tunnel, using LAN URL:', (err as Error).message);
+      }
+    }
   }
 
   getPort(): number {
@@ -106,6 +116,9 @@ export class HandoffServer {
   }
 
   getBaseUrl(): string {
+    if (this.tunnel) {
+      return this.tunnel.url;
+    }
     if (this.config.port === 0) {
       return `http://127.0.0.1:${this.actualPort}`;
     }
@@ -210,7 +223,7 @@ export class HandoffServer {
       return;
     }
 
-    const pageMatch = pathname.match(/^\/h\/([a-f0-9]+)$/);
+    const pageMatch = pathname.match(/^\/h\/([a-f0-9]+)\/?$/);
     if (req.method === 'GET' && pageMatch) {
       const html = fs.readFileSync(this.htmlPath, 'utf8');
       res.writeHead(200, {
@@ -372,6 +385,10 @@ export class HandoffServer {
       if (!this.isTerminal(internal.data.status)) {
         await this.finishSession(token, 'cancelled', 'Server shutting down').catch(() => {});
       }
+    }
+    if (this.tunnel) {
+      await this.tunnel.close().catch(() => {});
+      this.tunnel = null;
     }
     if (this.wss) {
       this.wss.close();
