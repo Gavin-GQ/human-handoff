@@ -14,6 +14,7 @@ import type {
   HandoffStatus,
   RemoteKeyEvent,
   RemotePointerEvent,
+  ScreencastFrame,
 } from '../types.js';
 import { detectFocusRegion } from '../vision/detector.js';
 
@@ -28,6 +29,7 @@ interface InternalSession {
   resolveWait: (session: HandoffSession) => void;
   promise: Promise<HandoffSession>;
   screencastActive: boolean;
+  latestFrame: ScreencastFrame | null;
 }
 
 export interface CreateHandoffOptions {
@@ -181,6 +183,14 @@ export class HandoffServer {
       resolveWait,
       promise,
       screencastActive: false,
+      latestFrame: screenshot
+        ? {
+            data: screenshot,
+            width: viewport.width,
+            height: viewport.height,
+            timestamp: now,
+          }
+        : null,
     };
 
     this.sessions.set(token, internal);
@@ -283,10 +293,50 @@ export class HandoffServer {
     const { token: _omit, ...safeSession } = internal.data;
     ws.send(JSON.stringify({ type: 'init', session: safeSession }));
 
+    // Immediately push cached initial frame so static pages render in <200ms without waiting for a repaint
+    if (internal.latestFrame) {
+      ws.send(
+        JSON.stringify({
+          type: 'frame',
+          data: internal.latestFrame.data,
+          width: internal.latestFrame.width,
+          height: internal.latestFrame.height,
+          ts: internal.latestFrame.timestamp,
+        })
+      );
+    }
+
+    // Also capture one fresh screenshot right on connect in case the page changed since handoff creation
+    internal.bridge
+      .captureScreenshot()
+      .then((data) => {
+        if (!data || ws.readyState !== WebSocket.OPEN) return;
+        const fresh: ScreencastFrame = {
+          data,
+          width: internal.data.viewport.width,
+          height: internal.data.viewport.height,
+          timestamp: Date.now(),
+        };
+        internal.latestFrame = fresh;
+        if (ws.bufferedAmount < 64 * 1024) {
+          ws.send(
+            JSON.stringify({
+              type: 'frame',
+              data: fresh.data,
+              width: fresh.width,
+              height: fresh.height,
+              ts: fresh.timestamp,
+            })
+          );
+        }
+      })
+      .catch(() => {});
+
     if (!internal.screencastActive) {
       internal.screencastActive = true;
       internal.bridge
         .startScreencast((frame) => {
+          internal.latestFrame = frame;
           const payload = JSON.stringify({
             type: 'frame',
             data: frame.data,
@@ -295,7 +345,8 @@ export class HandoffServer {
             ts: frame.timestamp,
           });
           for (const client of internal.clients) {
-            if (client.readyState === WebSocket.OPEN) {
+            // Backpressure guard: drop stale frames if socket send buffer is backed up
+            if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 64 * 1024) {
               client.send(payload);
             }
           }

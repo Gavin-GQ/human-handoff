@@ -152,7 +152,7 @@ export class CdpBrowserBridge implements BrowserBridge {
   async captureScreenshot(): Promise<string> {
     const res = await this.send('Page.captureScreenshot', {
       format: 'jpeg',
-      quality: 85,
+      quality: 65,
     });
     return String(res.data || '');
   }
@@ -219,8 +219,10 @@ export class CdpBrowserBridge implements BrowserBridge {
     this.frameListener = onFrame;
     await this.send('Page.startScreencast', {
       format: 'jpeg',
-      quality: 78,
-      everyNthFrame: 1,
+      quality: 55,
+      maxWidth: 960,
+      maxHeight: 720,
+      everyNthFrame: 2,
     });
   }
 
