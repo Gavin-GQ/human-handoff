@@ -49,7 +49,7 @@ function spawnCloudflared(port: number): Promise<ActiveTunnel> {
     provider: 'cloudflared',
     command: resolveCloudflaredBin(),
     args: ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`],
-    regex: /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
+    regex: /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/i,
     timeoutMs: 15000,
   });
 }
