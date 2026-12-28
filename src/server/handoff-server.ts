@@ -34,6 +34,7 @@ interface InternalSession {
   bridge: BrowserBridge | null;
   clients: Map<WebSocket, ClientState>;
   timer: NodeJS.Timeout;
+  reminderTimer: NodeJS.Timeout | null;
   resolveWait: (session: HandoffSession) => void;
   promise: Promise<HandoffSession>;
   screencastActive: boolean;
@@ -44,6 +45,8 @@ export interface CreateHandoffOptions {
   reason: string;
   context?: string;
   ttlSec?: number;
+  maxRetries?: number;
+  reminderIntervalSec?: number;
   manualBox?: BoundingBox | null;
 }
 
@@ -156,7 +159,11 @@ export class HandoffServer {
     const id = `hf_${crypto.randomBytes(6).toString('hex')}`;
     const token = crypto.randomBytes(20).toString('hex');
     const now = Date.now();
-    const ttlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const maxRetries = options.maxRetries ?? this.config.maxRetries;
+    const maxAttempts = 1 + Math.max(0, maxRetries);
+    const reminderIntervalMs = Math.max(100, (options.reminderIntervalSec ?? this.config.reminderIntervalSec) * 1000);
+    const baseTtlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const totalTtlMs = Math.max(baseTtlMs, maxAttempts * reminderIntervalMs + 60_000);
     const handoffUrl = `${this.getBaseUrl()}/h/${token}`;
     const remoteTarget = buildRemoteTarget(this.config.remote);
 
@@ -167,8 +174,10 @@ export class HandoffServer {
       reason: options.reason,
       context: options.context,
       status: 'waiting',
+      attempt: 1,
+      maxAttempts,
       createdAt: now,
-      expiresAt: now + ttlMs,
+      expiresAt: now + totalTtlMs,
       handoffUrl,
       remoteTarget,
       viewport: { width: 0, height: 0, dpr: 1, title: remoteTarget.deviceName, url: options.context || '' },
@@ -176,38 +185,7 @@ export class HandoffServer {
       detection: null,
     };
 
-    let resolveWait!: (s: HandoffSession) => void;
-    const promise = new Promise<HandoffSession>((resolve) => {
-      resolveWait = resolve;
-    });
-
-    const timer = setTimeout(() => {
-      this.finishSession(token, 'timeout', 'Timed out waiting for human completion').catch(
-        () => {}
-      );
-    }, ttlMs);
-
-    const internal: InternalSession = {
-      data: sessionData,
-      bridge: null,
-      clients: new Map(),
-      timer,
-      resolveWait,
-      promise,
-      screencastActive: false,
-      latestFrame: null,
-    };
-
-    this.sessions.set(token, internal);
-    this.sessionsById.set(id, internal);
-
-    const notifications = await notifyHuman(sessionData, this.config);
-
-    return {
-      session: { ...sessionData },
-      notifications,
-      waitForCompletion: () => promise,
-    };
+    return this.registerAndNotify(sessionData, null, null, totalTtlMs, reminderIntervalMs);
   }
 
   /**
@@ -225,7 +203,11 @@ export class HandoffServer {
     const id = `hf_${crypto.randomBytes(6).toString('hex')}`;
     const token = crypto.randomBytes(20).toString('hex');
     const now = Date.now();
-    const ttlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const maxRetries = options.maxRetries ?? this.config.maxRetries;
+    const maxAttempts = 1 + Math.max(0, maxRetries);
+    const reminderIntervalMs = Math.max(100, (options.reminderIntervalSec ?? this.config.reminderIntervalSec) * 1000);
+    const baseTtlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const totalTtlMs = Math.max(baseTtlMs, maxAttempts * reminderIntervalMs + 60_000);
     const handoffUrl = `${this.getBaseUrl()}/h/${token}`;
 
     const sessionData: HandoffSession = {
@@ -235,8 +217,10 @@ export class HandoffServer {
       reason: options.reason,
       context: options.context,
       status: 'waiting',
+      attempt: 1,
+      maxAttempts,
       createdAt: now,
-      expiresAt: now + ttlMs,
+      expiresAt: now + totalTtlMs,
       handoffUrl,
       remoteTarget: null,
       viewport: {
@@ -250,38 +234,7 @@ export class HandoffServer {
       detection: null,
     };
 
-    let resolveWait!: (s: HandoffSession) => void;
-    const promise = new Promise<HandoffSession>((resolve) => {
-      resolveWait = resolve;
-    });
-
-    const timer = setTimeout(() => {
-      this.finishSession(token, 'timeout', 'Timed out waiting for human completion').catch(
-        () => {}
-      );
-    }, ttlMs);
-
-    const internal: InternalSession = {
-      data: sessionData,
-      bridge: null,
-      clients: new Map(),
-      timer,
-      resolveWait,
-      promise,
-      screencastActive: false,
-      latestFrame: null,
-    };
-
-    this.sessions.set(token, internal);
-    this.sessionsById.set(id, internal);
-
-    const notifications = await notifyHuman(sessionData, this.config);
-
-    return {
-      session: { ...sessionData },
-      notifications,
-      waitForCompletion: () => promise,
-    };
+    return this.registerAndNotify(sessionData, null, null, totalTtlMs, reminderIntervalMs);
   }
 
   async createHandoff(
@@ -305,7 +258,11 @@ export class HandoffServer {
     const id = `hf_${crypto.randomBytes(6).toString('hex')}`;
     const token = crypto.randomBytes(20).toString('hex');
     const now = Date.now();
-    const ttlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const maxRetries = options.maxRetries ?? this.config.maxRetries;
+    const maxAttempts = 1 + Math.max(0, maxRetries);
+    const reminderIntervalMs = Math.max(100, (options.reminderIntervalSec ?? this.config.reminderIntervalSec) * 1000);
+    const baseTtlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const totalTtlMs = Math.max(baseTtlMs, maxAttempts * reminderIntervalMs + 60_000);
     const handoffUrl = `${this.getBaseUrl()}/h/${token}`;
 
     const sessionData: HandoffSession = {
@@ -315,8 +272,10 @@ export class HandoffServer {
       reason: options.reason,
       context: options.context,
       status: 'waiting',
+      attempt: 1,
+      maxAttempts,
       createdAt: now,
-      expiresAt: now + ttlMs,
+      expiresAt: now + totalTtlMs,
       handoffUrl,
       remoteTarget: null,
       viewport,
@@ -324,37 +283,64 @@ export class HandoffServer {
       detection,
     };
 
+    const initialFrame = screenshot
+      ? { data: screenshot, width: viewport.width, height: viewport.height, timestamp: now }
+      : null;
+
+    return this.registerAndNotify(sessionData, bridge, initialFrame, totalTtlMs, reminderIntervalMs);
+  }
+
+  private async registerAndNotify(
+    sessionData: HandoffSession,
+    bridge: BrowserBridge | null,
+    initialFrame: ScreencastFrame | null,
+    totalTtlMs: number,
+    reminderIntervalMs: number
+  ): Promise<CreatedHandoff> {
     let resolveWait!: (s: HandoffSession) => void;
     const promise = new Promise<HandoffSession>((resolve) => {
       resolveWait = resolve;
     });
 
     const timer = setTimeout(() => {
-      this.finishSession(token, 'timeout', 'Timed out waiting for human completion').catch(
+      this.finishSession(sessionData.token, 'timeout', 'Timed out waiting for human completion').catch(
         () => {}
       );
-    }, ttlMs);
+    }, totalTtlMs);
 
     const internal: InternalSession = {
       data: sessionData,
       bridge,
       clients: new Map(),
       timer,
+      reminderTimer: null,
       resolveWait,
       promise,
       screencastActive: false,
-      latestFrame: screenshot
-        ? {
-            data: screenshot,
-            width: viewport.width,
-            height: viewport.height,
-            timestamp: now,
-          }
-        : null,
+      latestFrame: initialFrame,
     };
 
-    this.sessions.set(token, internal);
-    this.sessionsById.set(id, internal);
+    if (sessionData.maxAttempts > 1) {
+      internal.reminderTimer = setInterval(() => {
+        if (this.isTerminal(internal.data.status)) {
+          if (internal.reminderTimer) clearInterval(internal.reminderTimer);
+          return;
+        }
+        // If user already opened the page and is actively working, do not spam reminders!
+        if (internal.data.status === 'connected') {
+          return;
+        }
+        if (internal.data.attempt >= internal.data.maxAttempts) {
+          if (internal.reminderTimer) clearInterval(internal.reminderTimer);
+          return;
+        }
+        internal.data.attempt += 1;
+        notifyHuman(internal.data, this.config).catch(() => {});
+      }, reminderIntervalMs);
+    }
+
+    this.sessions.set(sessionData.token, internal);
+    this.sessionsById.set(sessionData.id, internal);
 
     const notifications = await notifyHuman(sessionData, this.config);
 
@@ -683,6 +669,10 @@ export class HandoffServer {
     }
 
     clearTimeout(internal.timer);
+    if (internal.reminderTimer) {
+      clearInterval(internal.reminderTimer);
+      internal.reminderTimer = null;
+    }
     internal.data.status = status;
     internal.data.note = note;
     internal.data.durationMs = Date.now() - internal.data.createdAt;

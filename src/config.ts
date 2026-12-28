@@ -28,6 +28,8 @@ export interface AppConfig {
   publicUrl: string;
   tunnelMode: TunnelMode;
   sessionTtlSec: number;
+  maxRetries: number;
+  reminderIntervalSec: number;
   notifications: {
     barkUrl: string;
     ntfyUrl: string;
@@ -158,6 +160,8 @@ export function loadConfig(): AppConfig {
     publicUrl,
     tunnelMode,
     sessionTtlSec: Math.max(30, Number(process.env.HANDOFF_SESSION_TTL_SEC || 180)),
+    maxRetries: Math.max(0, Math.min(20, Number(process.env.HANDOFF_MAX_RETRIES ?? 4))),
+    reminderIntervalSec: Math.max(10, Number(process.env.HANDOFF_REMINDER_INTERVAL_SEC || 120)),
     notifications: {
       barkUrl: (process.env.BARK_URL || '').trim().replace(/\/+$/, ''),
       ntfyUrl: (process.env.NTFY_URL || '').trim().replace(/\/+$/, ''),

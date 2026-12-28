@@ -309,6 +309,7 @@
         <span id="timer" class="timer">--:--</span>
       </div>
       <div class="controls-right">
+        <button id="refreshBtn" class="chip-btn" type="button" title="刷新当前网页 (F5)">🔄 刷新</button>
         <button id="modeBtn" class="chip-btn active" type="button">👆 直接触摸</button>
       </div>
     </header>
@@ -361,6 +362,7 @@
     const timerEl = document.getElementById('timer');
     const reasonText = document.getElementById('reasonText');
     const statsBadge = document.getElementById('statsBadge');
+    const refreshBtn = document.getElementById('refreshBtn');
     const modeBtn = document.getElementById('modeBtn');
     const stageWrap = document.getElementById('stageWrap');
     const videoShell = document.getElementById('videoShell');
@@ -595,6 +597,12 @@
       panX = 0;
       panY = 0;
       applyTransform();
+    });
+
+    refreshBtn.addEventListener('click', () => {
+      sendInput({ type: 'key', event: { type: 'key', key: 'F5' } });
+      refreshBtn.textContent = '已发 F5';
+      setTimeout(() => { refreshBtn.textContent = '🔄 刷新'; }, 1000);
     });
 
     modeBtn.addEventListener('click', () => {

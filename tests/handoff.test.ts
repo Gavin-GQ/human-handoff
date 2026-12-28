@@ -183,3 +183,60 @@ test('Direction A (remote) handoff serves Control Card, builds RustDesk deep lin
     await server.close();
   }
 });
+
+test('Auto-retry escalates reminders when missed and pauses once human opens the link', async () => {
+  const config = loadConfig();
+  config.port = 0;
+  config.tunnelMode = 'off';
+  config.provider = 'remote';
+  config.notifications = {
+    barkUrl: '',
+    ntfyUrl: '',
+    ntfyToken: '',
+    feishuWebhookUrl: '',
+    wecomWebhookUrl: '',
+    telegramBotToken: '',
+    telegramChatId: '',
+    genericWebhookUrl: '',
+  };
+
+  const server = new HandoffServer(config);
+  try {
+    const { session, waitForCompletion } = await server.createRemoteHandoff({
+      reason: 'Retry escalation test',
+      maxRetries: 3,
+      reminderIntervalSec: 0.12, // 120ms for fast unit test
+      ttlSec: 15,
+    });
+
+    assert.equal(session.attempt, 1);
+    assert.equal(session.maxAttempts, 4);
+
+    // Wait ~300ms without opening: should have auto-retried at least once (attempt >= 2)
+    await new Promise((r) => setTimeout(r, 320));
+    const mid = server.getSessionById(session.id);
+    assert.ok(mid && mid.attempt >= 2, `Expected attempt >= 2, got ${mid?.attempt}`);
+
+    // Now simulate human opening the page -> status becomes 'connected', stopping further retries
+    const port = server.getPort();
+    await fetch(`http://127.0.0.1:${port}/h/${session.token}`);
+    const afterOpen = server.getSessionById(session.id);
+    assert.equal(afterOpen?.status, 'connected');
+    const attemptWhenOpened = afterOpen!.attempt;
+
+    await new Promise((r) => setTimeout(r, 260));
+    const afterWait = server.getSessionById(session.id);
+    assert.equal(afterWait?.attempt, attemptWhenOpened, 'Should not spam retries after human connects');
+
+    // Complete session
+    await fetch(`http://127.0.0.1:${port}/api/session/${session.token}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: 'recovered on retry' }),
+    });
+    const done = await waitForCompletion();
+    assert.equal(done.status, 'resumed');
+  } finally {
+    await server.close();
+  }
+});

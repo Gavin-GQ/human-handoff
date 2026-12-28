@@ -89,6 +89,7 @@ if IS_WINDOWS:
         "ArrowRight": 0x27,
         "ArrowDown": 0x28,
         "Delete": 0x2E,
+        "F5": 0x74,
         " ": 0x20,
     }
 

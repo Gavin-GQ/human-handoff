@@ -63,6 +63,8 @@ export interface HandoffSession {
   reason: string;
   context?: string;
   status: HandoffStatus;
+  attempt: number;
+  maxAttempts: number;
   createdAt: number;
   expiresAt: number;
   handoffUrl: string;

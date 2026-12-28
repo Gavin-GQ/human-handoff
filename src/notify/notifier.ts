@@ -11,16 +11,20 @@ export async function notifyHuman(
   session: HandoffSession,
   config: AppConfig
 ): Promise<NotifyChannelResult[]> {
-  const title = '🤖 AI 需要你接管验证';
+  const isRetry = session.attempt > 1;
+  const title = isRetry
+    ? `⏰ [第 ${session.attempt}/${session.maxAttempts} 次提醒] AI 仍在等你接管`
+    : '🤖 AI 需要你接管验证';
   const targetDesc =
     session.provider === 'remote' && session.remoteTarget
       ? `电脑：${session.remoteTarget.deviceName}（${session.remoteTarget.appLabel}${session.remoteTarget.deviceId ? ` · ID: ${session.remoteTarget.deviceId}` : ''}）`
       : `页面：${session.viewport.title || session.viewport.url}`;
   const contextLine = session.context ? `\n上下文：${session.context}` : '';
-  const body = `${session.reason}\n${targetDesc}${contextLine}\n点击打开接管控制卡（${Math.round((session.expiresAt - session.createdAt) / 1000)}秒内有效）`;
+  const remainingSec = Math.max(1, Math.round((session.expiresAt - Date.now()) / 1000));
+  const body = `${session.reason}\n${targetDesc}${contextLine}\n点击打开接管页面（剩余 ${remainingSec} 秒）`;
 
   // Always log to stderr (never stdout, to keep MCP stdio transport clean)
-  console.error('\n================ HUMAN HANDOFF REQUIRED ================');
+  console.error(`\n================ HUMAN HANDOFF (${session.attempt}/${session.maxAttempts}) ================`);
   console.error(`Mode   : ${session.provider}`);
   console.error(`Reason : ${session.reason}`);
   console.error(`Target : ${targetDesc}`);
@@ -49,7 +53,7 @@ export async function notifyHuman(
   }
 
   if (n.ntfyUrl) {
-    tasks.push(sendNtfy(n.ntfyUrl, n.ntfyToken, title, body, session.handoffUrl));
+    tasks.push(sendNtfy(n.ntfyUrl, n.ntfyToken, title, body, session.handoffUrl, isRetry ? 5 : 4));
   }
 
   if (n.feishuWebhookUrl) {
@@ -59,7 +63,7 @@ export async function notifyHuman(
         card: {
           header: {
             title: { tag: 'plain_text', content: title },
-            template: 'orange',
+            template: isRetry ? 'red' : 'orange',
           },
           elements: [
             {
@@ -133,7 +137,8 @@ async function sendNtfy(
   token: string,
   title: string,
   body: string,
-  handoffUrl: string
+  handoffUrl: string,
+  priority = 4
 ): Promise<NotifyChannelResult> {
   try {
     // Use ntfy JSON publish to support UTF-8 Chinese titles & tap-to-open click URL cleanly
@@ -155,8 +160,8 @@ async function sendNtfy(
         topic,
         title,
         message: body,
-        priority: 4,
-        tags: ['robot', 'warning'],
+        priority,
+        tags: priority >= 5 ? ['rotating_light', 'robot'] : ['robot', 'warning'],
         click: handoffUrl,
         actions: [
           {
