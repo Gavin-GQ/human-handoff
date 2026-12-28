@@ -1,9 +1,20 @@
 import dotenv from 'dotenv';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { TunnelMode } from './tunnel/tunnel.js';
 import type { HandoffProvider, RemoteAppKind, RemoteTargetInfo } from './types.js';
 
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+// Resolve .env relative to package root so MCP hosts (like Codex) with any cwd still load it
+const packageEnvPath = path.resolve(__dirname, '../.env');
+if (fs.existsSync(packageEnvPath)) {
+  dotenv.config({ path: packageEnvPath });
+} else {
+  dotenv.config();
+}
 
 export interface AppConfig {
   provider: HandoffProvider;
