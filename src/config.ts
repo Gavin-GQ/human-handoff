@@ -26,16 +26,38 @@ export interface AppConfig {
 
 export function getLanIpAddress(): string {
   const interfaces = os.networkInterfaces();
+  const candidates: { address: string; priority: number }[] = [];
+
   for (const name of Object.keys(interfaces)) {
     const addrs = interfaces[name];
     if (!addrs) continue;
+    const lowerName = name.toLowerCase();
+    const isVirtual =
+      lowerName.includes('clash') ||
+      lowerName.includes('tun') ||
+      lowerName.includes('tap') ||
+      lowerName.includes('vpn') ||
+      lowerName.includes('vethernet') ||
+      lowerName.includes('vmware') ||
+      lowerName.includes('virtualbox') ||
+      lowerName.includes('wsl') ||
+      lowerName.includes('tailscale');
+
     for (const addr of addrs) {
-      if (addr.family === 'IPv4' && !addr.internal) {
-        return addr.address;
-      }
+      if (addr.family !== 'IPv4' || addr.internal) continue;
+      let priority = 50;
+      if (addr.address.startsWith('192.168.')) priority = 100;
+      else if (addr.address.startsWith('10.')) priority = 80;
+      else if (/^172\.(1[6-9]|2\d|3[01])\./.test(addr.address)) priority = 70;
+      else if (addr.address.startsWith('100.') || addr.address.startsWith('198.18.')) priority = 10;
+
+      if (isVirtual) priority -= 60;
+      candidates.push({ address: addr.address, priority });
     }
   }
-  return '127.0.0.1';
+
+  candidates.sort((a, b) => b.priority - a.priority);
+  return candidates[0]?.address || '127.0.0.1';
 }
 
 export function loadConfig(): AppConfig {
