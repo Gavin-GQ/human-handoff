@@ -283,6 +283,29 @@ export class HandoffServer {
       return;
     }
 
+    const inputMatch = pathname.match(/^\/api\/session\/([a-f0-9]+)\/input$/);
+    if (req.method === 'POST' && inputMatch) {
+      const internal = this.sessions.get(inputMatch[1]);
+      if (!internal || this.isTerminal(internal.data.status)) {
+        res.writeHead(410, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Session inactive' }));
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (body.type === 'pointer' && body.event) {
+        await internal.bridge.dispatchPointer(body.event as RemotePointerEvent);
+        if ((body.event as RemotePointerEvent).type === 'up') {
+          this.scheduleFreshFrame(internal, 180);
+        }
+      } else if (body.type === 'key' && body.event) {
+        await internal.bridge.dispatchKey(body.event as RemoteKeyEvent);
+        this.scheduleFreshFrame(internal, 180);
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
     const actionMatch = pathname.match(/^\/api\/session\/([a-f0-9]+)\/(complete|cancel)$/);
     if (req.method === 'POST' && actionMatch) {
       const token = actionMatch[1];
@@ -307,6 +330,28 @@ export class HandoffServer {
 
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not found' }));
+  }
+
+  private scheduleFreshFrame(internal: InternalSession, delayMs: number): void {
+    setTimeout(() => {
+      if (this.isTerminal(internal.data.status) || internal.clients.size === 0) return;
+      internal.bridge
+        .captureScreenshot()
+        .then((data) => {
+          if (!data || this.isTerminal(internal.data.status)) return;
+          const frame: ScreencastFrame = {
+            data,
+            width: internal.data.viewport.width,
+            height: internal.data.viewport.height,
+            timestamp: Date.now(),
+          };
+          internal.latestFrame = frame;
+          for (const client of internal.clients.values()) {
+            this.queueFrameForClient(client, frame);
+          }
+        })
+        .catch(() => {});
+    }, delayMs);
   }
 
   private queueFrameForClient(client: ClientState, frame: ScreencastFrame): void {
@@ -390,9 +435,14 @@ export class HandoffServer {
         if (this.isTerminal(internal.data.status)) return;
 
         if (msg.type === 'pointer' && msg.event) {
-          await internal.bridge.dispatchPointer(msg.event as RemotePointerEvent);
+          const ev = msg.event as RemotePointerEvent;
+          await internal.bridge.dispatchPointer(ev);
+          if (ev.type === 'up') {
+            this.scheduleFreshFrame(internal, 180);
+          }
         } else if (msg.type === 'key' && msg.event) {
           await internal.bridge.dispatchKey(msg.event as RemoteKeyEvent);
+          this.scheduleFreshFrame(internal, 180);
         } else if (msg.type === 'action') {
           if (msg.action === 'resume') {
             await this.finishSession(internal.data.token, 'resumed', msg.note);

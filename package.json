@@ -10,6 +10,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "launch": "tsx src/browser/launcher.ts",
     "dev:mcp": "tsx src/mcp/server.ts",
     "dev:server": "tsx src/server/standalone.ts",
     "demo": "tsx src/demo/run-demo.ts",

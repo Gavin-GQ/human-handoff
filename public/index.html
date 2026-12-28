@@ -294,6 +294,26 @@
     let lastMoveSentAt = 0;
     let frameCount = 0;
     let lastObjectUrl = null;
+    let timerStarted = false;
+
+    function applySession(s) {
+      session = s;
+      reasonText.textContent = session.reason || '请完成页面中的人工验证';
+      if (frameCount === 0) {
+        sourceBadge.textContent = session.detection?.model || session.detection?.source || 'ready';
+      }
+      if (!session.focusBox) {
+        smartFocus = false;
+        modeBtn.classList.remove('active');
+        modeBtn.textContent = '🖥️ 全屏视图';
+      }
+      if (!timerStarted) {
+        timerStarted = true;
+        startTimer();
+      }
+      // Crucial: always recompute cropRect & re-render once real CSS viewport is known!
+      renderFrame();
+    }
 
     function drawPlaceholder(text) {
       ctx.fillStyle = '#111827';
@@ -366,6 +386,19 @@
       };
     }
 
+    function sendInput(msg) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(msg));
+        return;
+      }
+      // Fallback over HTTP if WebSocket is still handshaking or reconnecting
+      fetch(`/api/session/${token}/input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(msg),
+      }).catch(() => {});
+    }
+
     function sendWs(msg) {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(msg));
@@ -388,7 +421,7 @@
       isPointerDown = true;
       showRipple(e.clientX, e.clientY, true);
       const pt = clientToPageCoords(e.clientX, e.clientY);
-      sendWs({ type: 'pointer', event: { type: 'down', x: pt.x, y: pt.y, button: 'left' } });
+      sendInput({ type: 'pointer', event: { type: 'down', x: pt.x, y: pt.y, button: 'left' } });
     });
 
     canvas.addEventListener('pointermove', (e) => {
@@ -396,10 +429,10 @@
       e.preventDefault();
       showRipple(e.clientX, e.clientY, true);
       const now = performance.now();
-      if (now - lastMoveSentAt < 16) return; // ~60fps smooth drag
+      if (now - lastMoveSentAt < 25) return; // ~40fps smooth drag
       lastMoveSentAt = now;
       const pt = clientToPageCoords(e.clientX, e.clientY);
-      sendWs({ type: 'pointer', event: { type: 'move', x: pt.x, y: pt.y, button: 'left' } });
+      sendInput({ type: 'pointer', event: { type: 'move', x: pt.x, y: pt.y, button: 'left' } });
     });
 
     function endPointer(e) {
@@ -408,7 +441,7 @@
       isPointerDown = false;
       showRipple(0, 0, false);
       const pt = clientToPageCoords(e.clientX, e.clientY);
-      sendWs({ type: 'pointer', event: { type: 'up', x: pt.x, y: pt.y, button: 'left' } });
+      sendInput({ type: 'pointer', event: { type: 'up', x: pt.x, y: pt.y, button: 'left' } });
     }
     canvas.addEventListener('pointerup', endPointer);
     canvas.addEventListener('pointercancel', endPointer);
@@ -427,11 +460,11 @@
 
     sendTextBtn.addEventListener('click', () => {
       if (!textInput.value) return;
-      sendWs({ type: 'key', event: { type: 'text', text: textInput.value } });
+      sendInput({ type: 'key', event: { type: 'text', text: textInput.value } });
       textInput.value = '';
     });
-    enterBtn.addEventListener('click', () => sendWs({ type: 'key', event: { type: 'key', key: 'Enter' } }));
-    bkspBtn.addEventListener('click', () => sendWs({ type: 'key', event: { type: 'key', key: 'Backspace' } }));
+    enterBtn.addEventListener('click', () => sendInput({ type: 'key', event: { type: 'key', key: 'Enter' } }));
+    bkspBtn.addEventListener('click', () => sendInput({ type: 'key', event: { type: 'key', key: 'Backspace' } }));
 
     function finish(action) {
       resumeBtn.disabled = true;
@@ -511,15 +544,7 @@
 
         const msg = JSON.parse(ev.data);
         if (msg.type === 'init') {
-          session = msg.session;
-          reasonText.textContent = session.reason || '请完成页面中的人工验证';
-          sourceBadge.textContent = session.detection?.model || session.detection?.source || 'ready';
-          if (!session.focusBox) {
-            smartFocus = false;
-            modeBtn.classList.remove('active');
-            modeBtn.textContent = '🖥️ 全屏视图';
-          }
-          startTimer();
+          applySession(msg.session);
         } else if (msg.type === 'frame') {
           frameSize = { width: msg.width, height: msg.height };
           const img = new Image();
@@ -545,7 +570,14 @@
 
     window.addEventListener('resize', renderFrame);
 
-    // Fast-path: load initial frame over plain HTTP immediately while WebSocket handshakes
+    // Fast-path: load session metadata (real CSS viewport!) & initial frame over HTTP in parallel with WebSocket
+    fetch(`/api/session/${token}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => {
+        if (s && !session) applySession(s);
+      })
+      .catch(() => {});
+
     (function loadInitialHttpFrame() {
       const img = new Image();
       img.onload = () => {

@@ -254,14 +254,15 @@ export class CdpBrowserBridge implements BrowserBridge {
     if (event.type === 'down') {
       this.isMouseDown = true;
       this.activeButton = button;
-      await this.send('Input.dispatchMouseEvent', {
+      // Pipeline mouseMoved + mousePressed without waiting between them for lower click latency
+      const moveP = this.send('Input.dispatchMouseEvent', {
         type: 'mouseMoved',
         x,
         y,
         button: 'none',
         buttons: 0,
       });
-      await this.send('Input.dispatchMouseEvent', {
+      const downP = this.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
         x,
         y,
@@ -269,6 +270,7 @@ export class CdpBrowserBridge implements BrowserBridge {
         buttons: button === 'left' ? 1 : 2,
         clickCount: 1,
       });
+      await Promise.all([moveP, downP]);
     } else if (event.type === 'move') {
       await this.send('Input.dispatchMouseEvent', {
         type: 'mouseMoved',
