@@ -37,6 +37,8 @@ test('HandoffServer end-to-end WebSocket streaming, pointer forwarding, and resu
   config.openaiApiKey = '';
   config.notifications = {
     barkUrl: '',
+    ntfyUrl: '',
+    ntfyToken: '',
     feishuWebhookUrl: '',
     wecomWebhookUrl: '',
     telegramBotToken: '',

@@ -42,6 +42,10 @@ export async function notifyHuman(
     );
   }
 
+  if (n.ntfyUrl) {
+    tasks.push(sendNtfy(n.ntfyUrl, n.ntfyToken, title, body, session.handoffUrl));
+  }
+
   if (n.feishuWebhookUrl) {
     tasks.push(
       sendJson('feishu', n.feishuWebhookUrl, {
@@ -116,6 +120,57 @@ export async function notifyHuman(
 
   const results = await Promise.all(tasks);
   return [{ channel: 'console', ok: true }, ...results];
+}
+
+async function sendNtfy(
+  url: string,
+  token: string,
+  title: string,
+  body: string,
+  handoffUrl: string
+): Promise<NotifyChannelResult> {
+  try {
+    // Use ntfy JSON publish to support UTF-8 Chinese titles & tap-to-open click URL cleanly
+    const parsed = new URL(url);
+    const topic = parsed.pathname.replace(/^\/+/, '');
+    if (!topic) {
+      return { channel: 'ntfy', ok: false, error: 'NTFY_URL must include a topic (e.g. https://ntfy.sh/my-secret-topic)' };
+    }
+    const endpoint = `${parsed.origin}/`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        topic,
+        title,
+        message: body,
+        priority: 4,
+        tags: ['robot', 'warning'],
+        click: handoffUrl,
+        actions: [
+          {
+            action: 'view',
+            label: '立即接管',
+            url: handoffUrl,
+            clear: true,
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!res.ok) {
+      return { channel: 'ntfy', ok: false, error: `HTTP ${res.status}` };
+    }
+    return { channel: 'ntfy', ok: true };
+  } catch (err) {
+    return { channel: 'ntfy', ok: false, error: (err as Error).message };
+  }
 }
 
 async function sendJson(

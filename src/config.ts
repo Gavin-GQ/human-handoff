@@ -14,6 +14,8 @@ export interface AppConfig {
   sessionTtlSec: number;
   notifications: {
     barkUrl: string;
+    ntfyUrl: string;
+    ntfyToken: string;
     feishuWebhookUrl: string;
     wecomWebhookUrl: string;
     telegramBotToken: string;
@@ -53,6 +55,8 @@ export function loadConfig(): AppConfig {
     sessionTtlSec: Math.max(30, Number(process.env.HANDOFF_SESSION_TTL_SEC || 180)),
     notifications: {
       barkUrl: (process.env.BARK_URL || '').trim().replace(/\/+$/, ''),
+      ntfyUrl: (process.env.NTFY_URL || '').trim().replace(/\/+$/, ''),
+      ntfyToken: (process.env.NTFY_TOKEN || '').trim(),
       feishuWebhookUrl: (process.env.FEISHU_WEBHOOK_URL || '').trim(),
       wecomWebhookUrl: (process.env.WECOM_WEBHOOK_URL || '').trim(),
       telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
