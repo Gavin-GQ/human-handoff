@@ -292,6 +292,18 @@
     let ws = null;
     let isPointerDown = false;
     let lastMoveSentAt = 0;
+    let frameCount = 0;
+    let lastObjectUrl = null;
+
+    function drawPlaceholder(text) {
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#8b9bb4';
+      ctx.font = '15px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+    }
+    drawPlaceholder('正在连接并接收画面...');
 
     function computeCropRect() {
       const vw = session?.viewport?.width || frameSize.width;
@@ -467,6 +479,7 @@
     function connect() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${location.host}/ws/handoff/${token}`);
+      ws.binaryType = 'arraybuffer';
 
       ws.onopen = () => {
         dot.className = 'dot live';
@@ -474,6 +487,28 @@
       };
 
       ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          const kb = Math.max(1, Math.round(ev.data.byteLength / 1024));
+          const blob = new Blob([ev.data], { type: 'image/jpeg' });
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            if (lastObjectUrl) URL.revokeObjectURL(lastObjectUrl);
+            lastObjectUrl = url;
+            latestImg = img;
+            frameCount++;
+            sourceBadge.textContent = `#${frameCount} · ${kb}KB`;
+            renderFrame();
+            sendWs({ type: 'frame_ack' });
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            sendWs({ type: 'frame_ack' });
+          };
+          img.src = url;
+          return;
+        }
+
         const msg = JSON.parse(ev.data);
         if (msg.type === 'init') {
           session = msg.session;
@@ -490,7 +525,9 @@
           const img = new Image();
           img.onload = () => {
             latestImg = img;
+            frameCount++;
             renderFrame();
+            sendWs({ type: 'frame_ack' });
           };
           img.src = `data:image/jpeg;base64,${msg.data}`;
         } else if (msg.type === 'done') {

@@ -81,11 +81,10 @@ test('HandoffServer end-to-end WebSocket streaming, pointer forwarding, and resu
 
     await new Promise<void>((resolve, reject) => {
       ws.on('error', reject);
-      ws.on('message', (raw) => {
-        const msg = JSON.parse(raw.toString('utf8'));
-        if (msg.type === 'init') gotInit = true;
-        if (msg.type === 'frame') {
+      ws.on('message', (raw, isBinary) => {
+        if (isBinary) {
           gotFrame = true;
+          ws.send(JSON.stringify({ type: 'frame_ack' }));
           ws.send(
             JSON.stringify({
               type: 'pointer',
@@ -106,7 +105,10 @@ test('HandoffServer end-to-end WebSocket streaming, pointer forwarding, and resu
           );
           ws.send(JSON.stringify({ type: 'key', event: { type: 'text', text: '123456' } }));
           ws.send(JSON.stringify({ type: 'action', action: 'resume', note: 'Verified by human' }));
+          return;
         }
+        const msg = JSON.parse(raw.toString('utf8'));
+        if (msg.type === 'init') gotInit = true;
         if (msg.type === 'done') {
           assert.equal(msg.status, 'resumed');
           resolve();

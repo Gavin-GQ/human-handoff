@@ -21,10 +21,17 @@ import { detectFocusRegion } from '../vision/detector.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+interface ClientState {
+  ws: WebSocket;
+  inFlight: boolean;
+  pendingFrame: ScreencastFrame | null;
+  inFlightTimer: NodeJS.Timeout | null;
+}
+
 interface InternalSession {
   data: HandoffSession;
   bridge: BrowserBridge;
-  clients: Set<WebSocket>;
+  clients: Map<WebSocket, ClientState>;
   timer: NodeJS.Timeout;
   resolveWait: (session: HandoffSession) => void;
   promise: Promise<HandoffSession>;
@@ -178,7 +185,7 @@ export class HandoffServer {
     const internal: InternalSession = {
       data: sessionData,
       bridge,
-      clients: new Set(),
+      clients: new Map(),
       timer,
       resolveWait,
       promise,
@@ -284,8 +291,46 @@ export class HandoffServer {
     res.end(JSON.stringify({ error: 'Not found' }));
   }
 
+  private queueFrameForClient(client: ClientState, frame: ScreencastFrame): void {
+    client.pendingFrame = frame;
+    this.flushClientFrame(client);
+  }
+
+  private flushClientFrame(client: ClientState): void {
+    if (client.inFlight || !client.pendingFrame) return;
+    if (client.ws.readyState !== WebSocket.OPEN) return;
+
+    const frame = client.pendingFrame;
+    client.pendingFrame = null;
+    client.inFlight = true;
+
+    if (client.inFlightTimer) clearTimeout(client.inFlightTimer);
+    client.inFlightTimer = setTimeout(() => {
+      client.inFlight = false;
+      this.flushClientFrame(client);
+    }, 5000);
+
+    // Send raw binary JPEG buffer (33% smaller than base64 JSON, zero client JSON.parse overhead)
+    const buf = Buffer.from(frame.data, 'base64');
+    client.ws.send(buf, { binary: true }, (err) => {
+      if (err) {
+        client.inFlight = false;
+        if (client.inFlightTimer) {
+          clearTimeout(client.inFlightTimer);
+          client.inFlightTimer = null;
+        }
+      }
+    });
+  }
+
   private attachClient(internal: InternalSession, ws: WebSocket): void {
-    internal.clients.add(ws);
+    const clientState: ClientState = {
+      ws,
+      inFlight: false,
+      pendingFrame: null,
+      inFlightTimer: null,
+    };
+    internal.clients.set(ws, clientState);
     if (internal.data.status === 'waiting') {
       internal.data.status = 'connected';
     }
@@ -293,62 +338,18 @@ export class HandoffServer {
     const { token: _omit, ...safeSession } = internal.data;
     ws.send(JSON.stringify({ type: 'init', session: safeSession }));
 
-    // Immediately push cached initial frame so static pages render in <200ms without waiting for a repaint
+    // Immediately send cached initial frame (1-in-flight flow control prevents SSH tunnel bufferbloat)
     if (internal.latestFrame) {
-      ws.send(
-        JSON.stringify({
-          type: 'frame',
-          data: internal.latestFrame.data,
-          width: internal.latestFrame.width,
-          height: internal.latestFrame.height,
-          ts: internal.latestFrame.timestamp,
-        })
-      );
+      this.queueFrameForClient(clientState, internal.latestFrame);
     }
-
-    // Also capture one fresh screenshot right on connect in case the page changed since handoff creation
-    internal.bridge
-      .captureScreenshot()
-      .then((data) => {
-        if (!data || ws.readyState !== WebSocket.OPEN) return;
-        const fresh: ScreencastFrame = {
-          data,
-          width: internal.data.viewport.width,
-          height: internal.data.viewport.height,
-          timestamp: Date.now(),
-        };
-        internal.latestFrame = fresh;
-        if (ws.bufferedAmount < 64 * 1024) {
-          ws.send(
-            JSON.stringify({
-              type: 'frame',
-              data: fresh.data,
-              width: fresh.width,
-              height: fresh.height,
-              ts: fresh.timestamp,
-            })
-          );
-        }
-      })
-      .catch(() => {});
 
     if (!internal.screencastActive) {
       internal.screencastActive = true;
       internal.bridge
         .startScreencast((frame) => {
           internal.latestFrame = frame;
-          const payload = JSON.stringify({
-            type: 'frame',
-            data: frame.data,
-            width: frame.width,
-            height: frame.height,
-            ts: frame.timestamp,
-          });
-          for (const client of internal.clients) {
-            // Backpressure guard: drop stale frames if socket send buffer is backed up
-            if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 64 * 1024) {
-              client.send(payload);
-            }
+          for (const client of internal.clients.values()) {
+            this.queueFrameForClient(client, frame);
           }
         })
         .catch((err) => {
@@ -359,6 +360,15 @@ export class HandoffServer {
     ws.on('message', async (raw) => {
       try {
         const msg = JSON.parse(raw.toString('utf8'));
+        if (msg.type === 'frame_ack') {
+          clientState.inFlight = false;
+          if (clientState.inFlightTimer) {
+            clearTimeout(clientState.inFlightTimer);
+            clientState.inFlightTimer = null;
+          }
+          this.flushClientFrame(clientState);
+          return;
+        }
         if (this.isTerminal(internal.data.status)) return;
 
         if (msg.type === 'pointer' && msg.event) {
@@ -378,6 +388,10 @@ export class HandoffServer {
     });
 
     ws.on('close', () => {
+      if (clientState.inFlightTimer) {
+        clearTimeout(clientState.inFlightTimer);
+        clientState.inFlightTimer = null;
+      }
       internal.clients.delete(ws);
       if (internal.clients.size === 0 && internal.screencastActive) {
         internal.screencastActive = false;
@@ -414,10 +428,14 @@ export class HandoffServer {
       status,
       durationMs: internal.data.durationMs,
     });
-    for (const client of internal.clients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(donePayload);
-        client.close();
+    for (const client of internal.clients.values()) {
+      if (client.inFlightTimer) {
+        clearTimeout(client.inFlightTimer);
+        client.inFlightTimer = null;
+      }
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.send(donePayload);
+        client.ws.close();
       }
     }
     internal.clients.clear();

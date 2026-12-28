@@ -150,10 +150,21 @@ export class CdpBrowserBridge implements BrowserBridge {
   }
 
   async captureScreenshot(): Promise<string> {
-    const res = await this.send('Page.captureScreenshot', {
+    const vp = await this.getViewport().catch(() => null);
+    const params: Record<string, unknown> = {
       format: 'jpeg',
-      quality: 65,
-    });
+      quality: 50,
+    };
+    if (vp && vp.width > 800) {
+      params.clip = {
+        x: 0,
+        y: 0,
+        width: vp.width,
+        height: vp.height,
+        scale: Math.min(1, 800 / vp.width),
+      };
+    }
+    const res = await this.send('Page.captureScreenshot', params);
     return String(res.data || '');
   }
 
@@ -219,9 +230,9 @@ export class CdpBrowserBridge implements BrowserBridge {
     this.frameListener = onFrame;
     await this.send('Page.startScreencast', {
       format: 'jpeg',
-      quality: 55,
-      maxWidth: 960,
-      maxHeight: 720,
+      quality: 50,
+      maxWidth: 800,
+      maxHeight: 600,
       everyNthFrame: 2,
     });
   }
