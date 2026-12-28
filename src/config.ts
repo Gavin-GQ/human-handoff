@@ -1,10 +1,18 @@
 import dotenv from 'dotenv';
 import os from 'node:os';
 import type { TunnelMode } from './tunnel/tunnel.js';
+import type { HandoffProvider, RemoteAppKind, RemoteTargetInfo } from './types.js';
 
 dotenv.config();
 
 export interface AppConfig {
+  provider: HandoffProvider;
+  remote: {
+    app: RemoteAppKind;
+    deviceId: string;
+    deviceName: string;
+    customDeepLink: string;
+  };
   visionModel: string;
   openaiApiKey: string;
   openaiBaseUrl: string;
@@ -23,6 +31,40 @@ export interface AppConfig {
     telegramBotToken: string;
     telegramChatId: string;
     genericWebhookUrl: string;
+  };
+}
+
+export function buildRemoteTarget(remote: AppConfig['remote']): RemoteTargetInfo {
+  const cleanId = remote.deviceId.replace(/\s+/g, '');
+  const labels: Record<RemoteAppKind, string> = {
+    rustdesk: 'RustDesk',
+    todesk: 'ToDesk',
+    anydesk: 'AnyDesk',
+    moonlight: 'Moonlight',
+    custom: '远程桌面',
+  };
+
+  let deepLink = remote.customDeepLink;
+  if (!deepLink && cleanId) {
+    if (remote.app === 'rustdesk') {
+      deepLink = `rustdesk://connection/new/${encodeURIComponent(cleanId)}`;
+    } else if (remote.app === 'anydesk') {
+      deepLink = `anydesk:${encodeURIComponent(cleanId)}`;
+    } else if (remote.app === 'todesk') {
+      deepLink = `todesk://`;
+    } else if (remote.app === 'moonlight') {
+      deepLink = `moonlight://`;
+    }
+  } else if (!deepLink && remote.app === 'rustdesk') {
+    deepLink = 'rustdesk://';
+  }
+
+  return {
+    app: remote.app,
+    appLabel: labels[remote.app] || '远程桌面',
+    deviceId: remote.deviceId,
+    deviceName: remote.deviceName || os.hostname(),
+    deepLink,
   };
 }
 
@@ -73,7 +115,27 @@ export function loadConfig(): AppConfig {
       ? rawTunnel
       : 'off';
 
+  const rawProvider = (process.env.HANDOFF_PROVIDER || 'remote').trim().toLowerCase();
+  const provider: HandoffProvider = rawProvider === 'cdp' ? 'cdp' : 'remote';
+
+  const rawApp = (process.env.REMOTE_APP || 'rustdesk').trim().toLowerCase();
+  const app: RemoteAppKind =
+    rawApp === 'rustdesk' ||
+    rawApp === 'todesk' ||
+    rawApp === 'anydesk' ||
+    rawApp === 'moonlight' ||
+    rawApp === 'custom'
+      ? rawApp
+      : 'rustdesk';
+
   return {
+    provider,
+    remote: {
+      app,
+      deviceId: (process.env.REMOTE_DEVICE_ID || '').trim(),
+      deviceName: (process.env.REMOTE_DEVICE_NAME || os.hostname()).trim(),
+      customDeepLink: (process.env.REMOTE_DEEP_LINK || '').trim(),
+    },
     visionModel: process.env.VISION_MODEL || 'gpt-6.3-astra',
     openaiApiKey: (process.env.OPENAI_API_KEY || '').trim(),
     openaiBaseUrl: (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),

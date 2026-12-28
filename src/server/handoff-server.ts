@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { AppConfig } from '../config.js';
+import { buildRemoteTarget, type AppConfig } from '../config.js';
 import { notifyHuman, type NotifyChannelResult } from '../notify/notifier.js';
 import { startPublicTunnel, type ActiveTunnel } from '../tunnel/tunnel.js';
 import type {
@@ -30,7 +30,7 @@ interface ClientState {
 
 interface InternalSession {
   data: HandoffSession;
-  bridge: BrowserBridge;
+  bridge: BrowserBridge | null;
   clients: Map<WebSocket, ClientState>;
   timer: NodeJS.Timeout;
   resolveWait: (session: HandoffSession) => void;
@@ -41,6 +41,7 @@ interface InternalSession {
 
 export interface CreateHandoffOptions {
   reason: string;
+  context?: string;
   ttlSec?: number;
   manualBox?: BoundingBox | null;
 }
@@ -57,15 +58,19 @@ export class HandoffServer {
   private sessions = new Map<string, InternalSession>(); // keyed by token
   private sessionsById = new Map<string, InternalSession>();
   private htmlPath: string;
+  private controlHtmlPath: string;
   private actualPort: number;
   private tunnel: ActiveTunnel | null = null;
 
   constructor(private readonly config: AppConfig) {
     this.actualPort = config.port;
-    // Resolve public/index.html both in src/ (tsx) and dist/ (compiled)
-    const candidate1 = path.resolve(__dirname, '../../public/index.html');
-    const candidate2 = path.resolve(process.cwd(), 'public/index.html');
-    this.htmlPath = fs.existsSync(candidate1) ? candidate1 : candidate2;
+    const cdp1 = path.resolve(__dirname, '../../public/index.html');
+    const cdp2 = path.resolve(process.cwd(), 'public/index.html');
+    this.htmlPath = fs.existsSync(cdp1) ? cdp1 : cdp2;
+
+    const ctrl1 = path.resolve(__dirname, '../../public/control.html');
+    const ctrl2 = path.resolve(process.cwd(), 'public/control.html');
+    this.controlHtmlPath = fs.existsSync(ctrl1) ? ctrl1 : ctrl2;
   }
 
   async start(): Promise<void> {
@@ -134,6 +139,70 @@ export class HandoffServer {
     return this.config.publicUrl;
   }
 
+  /**
+   * Direction A (Recommended): Browser-agnostic remote desktop handoff (RustDesk / ToDesk / AnyDesk / etc.).
+   * Works with ANY browser (Edge, Chrome, Firefox, Safari) and ANY desktop app without CDP debugging ports.
+   */
+  async createRemoteHandoff(options: CreateHandoffOptions): Promise<CreatedHandoff> {
+    await this.start();
+
+    const id = `hf_${crypto.randomBytes(6).toString('hex')}`;
+    const token = crypto.randomBytes(20).toString('hex');
+    const now = Date.now();
+    const ttlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const handoffUrl = `${this.getBaseUrl()}/h/${token}`;
+    const remoteTarget = buildRemoteTarget(this.config.remote);
+
+    const sessionData: HandoffSession = {
+      id,
+      token,
+      provider: 'remote',
+      reason: options.reason,
+      context: options.context,
+      status: 'waiting',
+      createdAt: now,
+      expiresAt: now + ttlMs,
+      handoffUrl,
+      remoteTarget,
+      viewport: { width: 0, height: 0, dpr: 1, title: remoteTarget.deviceName, url: options.context || '' },
+      focusBox: null,
+      detection: null,
+    };
+
+    let resolveWait!: (s: HandoffSession) => void;
+    const promise = new Promise<HandoffSession>((resolve) => {
+      resolveWait = resolve;
+    });
+
+    const timer = setTimeout(() => {
+      this.finishSession(token, 'timeout', 'Timed out waiting for human completion').catch(
+        () => {}
+      );
+    }, ttlMs);
+
+    const internal: InternalSession = {
+      data: sessionData,
+      bridge: null,
+      clients: new Map(),
+      timer,
+      resolveWait,
+      promise,
+      screencastActive: false,
+      latestFrame: null,
+    };
+
+    this.sessions.set(token, internal);
+    this.sessionsById.set(id, internal);
+
+    const notifications = await notifyHuman(sessionData, this.config);
+
+    return {
+      session: { ...sessionData },
+      notifications,
+      waitForCompletion: () => promise,
+    };
+  }
+
   async createHandoff(
     bridge: BrowserBridge,
     options: CreateHandoffOptions
@@ -161,11 +230,14 @@ export class HandoffServer {
     const sessionData: HandoffSession = {
       id,
       token,
+      provider: 'cdp',
       reason: options.reason,
+      context: options.context,
       status: 'waiting',
       createdAt: now,
       expiresAt: now + ttlMs,
       handoffUrl,
+      remoteTarget: null,
       viewport,
       focusBox: detection.box,
       detection,
@@ -242,7 +314,12 @@ export class HandoffServer {
 
     const pageMatch = pathname.match(/^\/h\/([a-f0-9]+)\/?$/);
     if (req.method === 'GET' && pageMatch) {
-      const html = fs.readFileSync(this.htmlPath, 'utf8');
+      const internal = this.sessions.get(pageMatch[1]);
+      const isRemote = !internal || internal.data.provider === 'remote';
+      if (internal && internal.data.status === 'waiting' && isRemote) {
+        internal.data.status = 'connected';
+      }
+      const html = fs.readFileSync(isRemote ? this.controlHtmlPath : this.htmlPath, 'utf8');
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -292,12 +369,12 @@ export class HandoffServer {
         return;
       }
       const body = await readJsonBody(req);
-      if (body.type === 'pointer' && body.event) {
+      if (internal.bridge && body.type === 'pointer' && body.event) {
         await internal.bridge.dispatchPointer(body.event as RemotePointerEvent);
         if ((body.event as RemotePointerEvent).type === 'up') {
           this.scheduleFreshFrame(internal, 180);
         }
-      } else if (body.type === 'key' && body.event) {
+      } else if (internal.bridge && body.type === 'key' && body.event) {
         await internal.bridge.dispatchKey(body.event as RemoteKeyEvent);
         this.scheduleFreshFrame(internal, 180);
       }
@@ -335,7 +412,7 @@ export class HandoffServer {
   private scheduleFreshFrame(internal: InternalSession, delayMs: number): void {
     const requestedAt = Date.now();
     setTimeout(() => {
-      if (this.isTerminal(internal.data.status) || internal.clients.size === 0) return;
+      if (!internal.bridge || this.isTerminal(internal.data.status) || internal.clients.size === 0) return;
       // Skip extra screenshot if screencast already pushed a newer frame after the click
       if (internal.latestFrame && internal.latestFrame.timestamp > requestedAt) return;
       internal.bridge
@@ -409,7 +486,7 @@ export class HandoffServer {
       this.queueFrameForClient(clientState, internal.latestFrame);
     }
 
-    if (!internal.screencastActive) {
+    if (!internal.screencastActive && internal.bridge) {
       internal.screencastActive = true;
       internal.bridge
         .startScreencast((frame) => {
@@ -437,13 +514,13 @@ export class HandoffServer {
         }
         if (this.isTerminal(internal.data.status)) return;
 
-        if (msg.type === 'pointer' && msg.event) {
+        if (internal.bridge && msg.type === 'pointer' && msg.event) {
           const ev = msg.event as RemotePointerEvent;
           await internal.bridge.dispatchPointer(ev);
           if (ev.type === 'up') {
             this.scheduleFreshFrame(internal, 180);
           }
-        } else if (msg.type === 'key' && msg.event) {
+        } else if (internal.bridge && msg.type === 'key' && msg.event) {
           await internal.bridge.dispatchKey(msg.event as RemoteKeyEvent);
           this.scheduleFreshFrame(internal, 180);
         } else if (msg.type === 'action') {
@@ -464,7 +541,7 @@ export class HandoffServer {
         clientState.inFlightTimer = null;
       }
       internal.clients.delete(ws);
-      if (internal.clients.size === 0 && internal.screencastActive) {
+      if (internal.clients.size === 0 && internal.screencastActive && internal.bridge) {
         internal.screencastActive = false;
         internal.bridge.stopScreencast().catch(() => {});
       }
@@ -489,7 +566,7 @@ export class HandoffServer {
     internal.data.note = note;
     internal.data.durationMs = Date.now() - internal.data.createdAt;
 
-    if (internal.screencastActive) {
+    if (internal.screencastActive && internal.bridge) {
       internal.screencastActive = false;
       await internal.bridge.stopScreencast().catch(() => {});
     }

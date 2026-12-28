@@ -1,3 +1,6 @@
+export type HandoffProvider = 'remote' | 'cdp';
+export type RemoteAppKind = 'rustdesk' | 'todesk' | 'anydesk' | 'moonlight' | 'custom';
+
 export interface BoundingBox {
   x: number;
   y: number;
@@ -45,14 +48,25 @@ export interface RemoteKeyEvent {
 
 export type HandoffStatus = 'waiting' | 'connected' | 'resumed' | 'cancelled' | 'timeout';
 
+export interface RemoteTargetInfo {
+  app: RemoteAppKind;
+  appLabel: string;
+  deviceId: string;
+  deviceName: string;
+  deepLink: string;
+}
+
 export interface HandoffSession {
   id: string;
   token: string;
+  provider: HandoffProvider;
   reason: string;
+  context?: string;
   status: HandoffStatus;
   createdAt: number;
   expiresAt: number;
   handoffUrl: string;
+  remoteTarget: RemoteTargetInfo | null;
   viewport: ViewportInfo;
   focusBox: BoundingBox | null;
   detection: DetectionResult | null;

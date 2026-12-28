@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Human Handoff · AI 远程接管控制卡</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #141b27;
+      --card2: #1a2333;
+      --border: #26344d;
+      --text: #eef3fb;
+      --muted: #8b9bb4;
+      --green: #22c55e;
+      --blue: #3b82f6;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .wrap {
+      max-width: 520px;
+      margin: 0 auto;
+      padding: 18px 16px calc(24px + env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 6px 11px;
+      border-radius: 999px;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+    }
+    .dot.done { background: var(--muted); box-shadow: none; }
+    .timer {
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--warn);
+      background: rgba(245, 158, 11, 0.14);
+      padding: 6px 11px;
+      border-radius: 999px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+      letter-spacing: 0.3px;
+    }
+    .reason {
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 1.45;
+      color: #fff;
+    }
+    .meta {
+      font-size: 13px;
+      color: var(--muted);
+      word-break: break-all;
+      background: #0f1520;
+      border-radius: 10px;
+      padding: 9px 11px;
+      border: 1px solid rgba(38, 52, 77, 0.7);
+    }
+    .step-badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.16);
+      color: #93c5fd;
+      align-self: flex-start;
+    }
+    .step-badge.green {
+      background: rgba(34, 197, 94, 0.16);
+      color: #86efac;
+    }
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 15px 16px;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: center;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 0.08s ease, opacity 0.15s ease;
+    }
+    .btn:active { transform: scale(0.985); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-blue { background: var(--blue); color: #fff; }
+    .btn-green { background: var(--green); color: #052e16; }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.12);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      padding: 12px 16px;
+      font-size: 14px;
+    }
+    .id-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #0f1520;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 13px;
+    }
+    .id-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 15px;
+      font-weight: 700;
+      color: #e2e8f0;
+      letter-spacing: 0.5px;
+    }
+    .copy-btn {
+      background: var(--card2);
+      color: #cbd5e1;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .note-input {
+      width: 100%;
+      background: #0f1520;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      font-size: 14px;
+      outline: none;
+    }
+    .note-input:focus { border-color: var(--green); }
+    .done-banner {
+      display: none;
+      text-align: center;
+      padding: 28px 18px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+    }
+    .done-banner.show { display: block; }
+    .done-banner h2 { margin: 0 0 8px; font-size: 21px; }
+    .done-banner p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="pill">
+        <span id="dot" class="dot"></span>
+        <span id="statusText">等待接管</span>
+      </div>
+      <div id="timer" class="timer">--:--</div>
+    </div>
+
+    <div id="mainContent" style="display:flex;flex-direction:column;gap:14px;">
+      <section class="card">
+        <div class="label">🤖 AI 请求人工协助</div>
+        <div id="reasonText" class="reason">加载任务信息中...</div>
+        <div id="contextBox" class="meta" style="display:none;"></div>
+      </section>
+
+      <section class="card">
+        <span class="step-badge">第 1 步 · 远程接管电脑</span>
+        <div id="deviceLabel" class="label">目标设备：加载中...</div>
+        <a id="launchBtn" class="btn btn-blue" href="#">🖥️ 一键打开 RustDesk 接管电脑</a>
+        <div id="idRow" class="id-row" style="display:none;">
+          <div>
+            <span style="color:var(--muted);font-size:12px;">设备 ID：</span>
+            <span id="deviceIdText" class="id-code"></span>
+          </div>
+          <button id="copyIdBtn" class="copy-btn" type="button">复制 ID</button>
+        </div>
+        <div class="hint">
+          提示：若飞书/微信内置浏览器拦截一键拉起，请点右上角「在浏览器中打开」或直接手动打开远控 App 连接。
+        </div>
+      </section>
+
+      <section class="card">
+        <span class="step-badge green">第 2 步 · 完成后唤醒 AI</span>
+        <input id="noteInput" class="note-input" type="text" placeholder="可选备注（例如：已完成人机验证 / 已重新登录）" />
+        <button id="resumeBtn" class="btn btn-green" type="button">✅ 我已完成，让 AI 继续</button>
+        <button id="cancelBtn" class="btn btn-danger" type="button">❌ 取消当前任务</button>
+      </section>
+    </div>
+
+    <div id="doneBanner" class="done-banner">
+      <h2 id="doneTitle">✅ 已恢复 AI 执行</h2>
+      <p id="doneDesc">你可以关闭此页面了。</p>
+    </div>
+  </div>
+
+  <script>
+    const token = location.pathname.replace(/\/+$/, '').split('/').pop();
+    const dot = document.getElementById('dot');
+    const statusText = document.getElementById('statusText');
+    const timerEl = document.getElementById('timer');
+    const reasonText = document.getElementById('reasonText');
+    const contextBox = document.getElementById('contextBox');
+    const deviceLabel = document.getElementById('deviceLabel');
+    const launchBtn = document.getElementById('launchBtn');
+    const idRow = document.getElementById('idRow');
+    const deviceIdText = document.getElementById('deviceIdText');
+    const copyIdBtn = document.getElementById('copyIdBtn');
+    const noteInput = document.getElementById('noteInput');
+    const resumeBtn = document.getElementById('resumeBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const mainContent = document.getElementById('mainContent');
+    const doneBanner = document.getElementById('doneBanner');
+    const doneTitle = document.getElementById('doneTitle');
+    const doneDesc = document.getElementById('doneDesc');
+
+    let session = null;
+
+    function showDone(status, durationMs) {
+      dot.className = 'dot done';
+      statusText.textContent = status === 'resumed' ? '已恢复 AI' : status === 'timeout' ? '已过期' : '已取消';
+      mainContent.style.display = 'none';
+      doneBanner.classList.add('show');
+      const sec = durationMs ? (durationMs / 1000).toFixed(1) : '';
+      if (status === 'resumed') {
+        doneTitle.textContent = '✅ 已唤醒 AI 继续执行';
+        doneDesc.textContent = sec ? `本次人工接管耗时 ${sec} 秒，AI 已恢复后续任务。` : 'AI 已恢复后续任务。';
+      } else if (status === 'timeout') {
+        doneTitle.textContent = '⏱️ 接管链接已超时失效';
+        doneDesc.textContent = '该一次性链接已过期，请等待 AI 发起新的请求。';
+      } else {
+        doneTitle.textContent = '已取消本次任务';
+        doneDesc.textContent = '已通知 AI 停止当前步骤。';
+      }
+    }
+
+    function startTimer() {
+      const tick = () => {
+        if (!session) return;
+        const left = Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000));
+        const m = String(Math.floor(left / 60)).padStart(2, '0');
+        const s = String(left % 60).padStart(2, '0');
+        timerEl.textContent = `${m}:${s}`;
+        if (left === 0 && mainContent.style.display !== 'none') {
+          showDone('timeout');
+        }
+      };
+      tick();
+      setInterval(tick, 500);
+    }
+
+    async function loadSession() {
+      const res = await fetch(`/api/session/${token}`);
+      if (!res.ok) {
+        showDone('timeout');
+        return;
+      }
+      session = await res.json();
+      if (session.status === 'resumed' || session.status === 'cancelled' || session.status === 'timeout') {
+        showDone(session.status, session.durationMs);
+        return;
+      }
+
+      reasonText.textContent = session.reason || '请远程操作电脑完成验证';
+      if (session.context) {
+        contextBox.textContent = `上下文：${session.context}`;
+        contextBox.style.display = 'block';
+      }
+
+      const rt = session.remoteTarget;
+      if (rt) {
+        deviceLabel.textContent = `目标电脑：${rt.deviceName}（${rt.appLabel}）`;
+        launchBtn.textContent = `🖥️ 一键打开 ${rt.appLabel} 接管电脑`;
+        if (rt.deepLink) {
+          launchBtn.href = rt.deepLink;
+        } else {
+          launchBtn.style.display = 'none';
+        }
+        if (rt.deviceId) {
+          deviceIdText.textContent = rt.deviceId;
+          idRow.style.display = 'flex';
+        }
+      }
+      startTimer();
+    }
+
+    copyIdBtn.addEventListener('click', async () => {
+      const id = session?.remoteTarget?.deviceId || '';
+      if (!id) return;
+      try {
+        await navigator.clipboard.writeText(id);
+        copyIdBtn.textContent = '已复制 ✓';
+        setTimeout(() => { copyIdBtn.textContent = '复制 ID'; }, 1500);
+      } catch {
+        copyIdBtn.textContent = '请手动长按复制';
+      }
+    });
+
+    async function submitAction(action) {
+      resumeBtn.disabled = true;
+      cancelBtn.disabled = true;
+      const res = await fetch(`/api/session/${token}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: noteInput.value.trim() || undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      showDone(data.status || (action === 'complete' ? 'resumed' : 'cancelled'), data.durationMs);
+    }
+
+    resumeBtn.addEventListener('click', () => submitAction('complete'));
+    cancelBtn.addEventListener('click', () => submitAction('cancel'));
+
+    loadSession();
+  </script>
+</body>
+</html>

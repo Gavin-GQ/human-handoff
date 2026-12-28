@@ -11,72 +11,25 @@ const handoffServer = new HandoffServer(config);
 
 const mcp = new McpServer({
   name: 'human-handoff',
-  version: '0.1.0',
+  version: '0.2.0',
 });
 
 mcp.tool(
-  'check_browser_status',
-  'Check whether local Chrome/Edge CDP is reachable and list active browser tabs.',
-  {
-    cdpUrl: z
-      .string()
-      .optional()
-      .describe('Optional CDP HTTP endpoint (defaults to CDP_URL env or http://127.0.0.1:9222)'),
-  },
-  async ({ cdpUrl }) => {
-    const endpoint = (cdpUrl || config.cdpUrl).replace(/\/+$/, '');
-    try {
-      const targets = await listCdpTargets(endpoint);
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify(
-              {
-                ok: true,
-                cdpUrl: endpoint,
-                tabCount: targets.length,
-                tabs: targets.map((t) => ({ id: t.id, title: t.title, url: t.url })),
-              },
-              null,
-              2
-            ),
-          },
-        ],
-      };
-    } catch (err) {
-      return {
-        isError: true,
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify(
-              {
-                ok: false,
-                cdpUrl: endpoint,
-                error: (err as Error).message,
-                hint: 'Launch Chrome with --remote-debugging-port=9222',
-              },
-              null,
-              2
-            ),
-          },
-        ],
-      };
-    }
-  }
-);
-
-mcp.tool(
   'request_human_handoff',
-  'Pause the agent and alert the human on their phone/watch with a one-time smart-cropped mobile H5 link so the human can manually complete human verification, login, 2FA, or confirmation. Waits until the human taps Resume or Cancel.',
+  'Pause the AI agent and alert the human on their phone/watch with a one-time Mobile Handoff Control Card (1-tap launch RustDesk/remote desktop + Resume/Cancel). Works with ANY browser (Edge, Chrome, Firefox, Safari) and ANY desktop app. Waits until the human taps Resume or Cancel.',
   {
     reason: z
       .string()
       .min(1)
-      .describe('Short description shown to the human (e.g. "遇到人机验证，请在手机上完成验证后点击继续")'),
-    cdpUrl: z.string().optional().describe('Optional Chrome CDP URL'),
-    targetId: z.string().optional().describe('Optional Chrome tab target ID from check_browser_status'),
+      .describe('Short description shown to the human (e.g. "遇到人机验证，请远程操作电脑完成后点击继续")'),
+    context: z
+      .string()
+      .optional()
+      .describe('Optional context such as current URL, browser name, or task step'),
+    provider: z
+      .enum(['remote', 'cdp'])
+      .optional()
+      .describe('Handoff provider: "remote" (default, Direction A via RustDesk/remote desktop, browser-agnostic) or "cdp" (legacy Chromium CDP)'),
     timeoutSec: z
       .number()
       .int()
@@ -84,30 +37,59 @@ mcp.tool(
       .max(900)
       .optional()
       .describe('Timeout in seconds waiting for the human (default 180s)'),
-    focusBox: z
-      .object({
-        x: z.number(),
-        y: z.number(),
-        width: z.number().positive(),
-        height: z.number().positive(),
-      })
-      .optional()
-      .describe('Optional manual bounding box (CSS px) to zoom in on; if omitted, GPT-6.3 Astra / DOM auto-detects it'),
+    cdpUrl: z.string().optional().describe('Optional Chrome CDP URL (only used when provider="cdp")'),
+    targetId: z.string().optional().describe('Optional Chrome tab target ID (only used when provider="cdp")'),
   },
-  async ({ reason, cdpUrl, targetId, timeoutSec, focusBox }) => {
+  async ({ reason, context, provider, timeoutSec, cdpUrl, targetId }) => {
+    const mode = provider || config.provider;
+
+    if (mode === 'remote') {
+      try {
+        const { session, notifications, waitForCompletion } =
+          await handoffServer.createRemoteHandoff({
+            reason,
+            context,
+            ttlSec: timeoutSec,
+          });
+        const finalSession = await waitForCompletion();
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(
+                {
+                  sessionId: finalSession.id,
+                  provider: 'remote',
+                  status: finalSession.status,
+                  durationMs: finalSession.durationMs,
+                  note: finalSession.note || null,
+                  handoffUrl: session.handoffUrl,
+                  remoteTarget: session.remoteTarget,
+                  notifications,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify({ error: (err as Error).message }, null, 2) }],
+        };
+      }
+    }
+
+    // Legacy CDP mode
     const endpoint = (cdpUrl || config.cdpUrl).replace(/\/+$/, '');
     const bridge = new CdpBrowserBridge(endpoint);
     try {
       await bridge.connect(targetId);
       const { session, notifications, waitForCompletion } = await handoffServer.createHandoff(
         bridge,
-        {
-          reason,
-          ttlSec: timeoutSec,
-          manualBox: focusBox || null,
-        }
+        { reason, context, ttlSec: timeoutSec }
       );
-
       const finalSession = await waitForCompletion();
       return {
         content: [
@@ -116,12 +98,11 @@ mcp.tool(
             text: JSON.stringify(
               {
                 sessionId: finalSession.id,
+                provider: 'cdp',
                 status: finalSession.status,
                 durationMs: finalSession.durationMs,
                 note: finalSession.note || null,
                 handoffUrl: session.handoffUrl,
-                detectionSource: session.detection?.source || 'fullscreen',
-                visionModel: session.detection?.model || null,
                 notifications,
               },
               null,
@@ -133,12 +114,7 @@ mcp.tool(
     } catch (err) {
       return {
         isError: true,
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: (err as Error).message }, null, 2),
-          },
-        ],
+        content: [{ type: 'text', text: JSON.stringify({ error: (err as Error).message }, null, 2) }],
       };
     } finally {
       await bridge.close().catch(() => {});
@@ -166,10 +142,46 @@ mcp.tool(
   }
 );
 
+mcp.tool(
+  'check_browser_status',
+  'Optional (legacy CDP mode): Check whether local Chromium CDP is reachable and list active tabs.',
+  {
+    cdpUrl: z.string().optional().describe('Optional CDP HTTP endpoint'),
+  },
+  async ({ cdpUrl }) => {
+    const endpoint = (cdpUrl || config.cdpUrl).replace(/\/+$/, '');
+    try {
+      const targets = await listCdpTargets(endpoint);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                ok: true,
+                cdpUrl: endpoint,
+                tabCount: targets.length,
+                tabs: targets.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify({ ok: false, error: (err as Error).message }, null, 2) }],
+      };
+    }
+  }
+);
+
 async function main() {
   const transport = new StdioServerTransport();
   await mcp.connect(transport);
-  console.error(`[human-handoff] MCP server ready (vision model: ${config.visionModel})`);
+  console.error(`[human-handoff] MCP server ready (provider: ${config.provider}, remoteApp: ${config.remote.app})`);
 }
 
 process.on('SIGINT', async () => {

@@ -129,3 +129,57 @@ test('HandoffServer end-to-end WebSocket streaming, pointer forwarding, and resu
     await server.close();
   }
 });
+
+test('Direction A (remote) handoff serves Control Card, builds RustDesk deep link, and resumes cleanly', async () => {
+  const config = loadConfig();
+  config.port = 0;
+  config.tunnelMode = 'off';
+  config.provider = 'remote';
+  config.remote = {
+    app: 'rustdesk',
+    deviceId: '123 456 789',
+    deviceName: 'Gavin-PC',
+    customDeepLink: '',
+  };
+  config.notifications = {
+    barkUrl: '',
+    ntfyUrl: '',
+    ntfyToken: '',
+    feishuWebhookUrl: '',
+    wecomWebhookUrl: '',
+    telegramBotToken: '',
+    telegramChatId: '',
+    genericWebhookUrl: '',
+  };
+
+  const server = new HandoffServer(config);
+  try {
+    const { session, waitForCompletion } = await server.createRemoteHandoff({
+      reason: 'Edge 浏览器遇到人机验证',
+      context: 'https://example.com/login',
+      ttlSec: 30,
+    });
+
+    const port = server.getPort();
+    assert.equal(session.provider, 'remote');
+    assert.equal(session.remoteTarget?.deepLink, 'rustdesk://connection/new/123456789');
+
+    const htmlRes = await fetch(`http://127.0.0.1:${port}/h/${session.token}`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.ok(html.includes('AI 远程接管控制卡'));
+
+    const completeRes = await fetch(`http://127.0.0.1:${port}/api/session/${session.token}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: '已通过验证' }),
+    });
+    assert.equal(completeRes.status, 200);
+
+    const finalSession = await waitForCompletion();
+    assert.equal(finalSession.status, 'resumed');
+    assert.equal(finalSession.note, '已通过验证');
+  } finally {
+    await server.close();
+  }
+});
