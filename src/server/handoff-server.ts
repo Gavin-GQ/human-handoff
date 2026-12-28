@@ -333,8 +333,11 @@ export class HandoffServer {
   }
 
   private scheduleFreshFrame(internal: InternalSession, delayMs: number): void {
+    const requestedAt = Date.now();
     setTimeout(() => {
       if (this.isTerminal(internal.data.status) || internal.clients.size === 0) return;
+      // Skip extra screenshot if screencast already pushed a newer frame after the click
+      if (internal.latestFrame && internal.latestFrame.timestamp > requestedAt) return;
       internal.bridge
         .captureScreenshot()
         .then((data) => {

@@ -62,6 +62,8 @@ export class CdpBrowserBridge implements BrowserBridge {
     await this.openSocket(target.webSocketDebuggerUrl);
     await this.send('Page.enable');
     await this.send('Runtime.enable');
+    await this.send('Page.bringToFront').catch(() => {});
+    await this.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
     return target;
   }
 
@@ -150,21 +152,12 @@ export class CdpBrowserBridge implements BrowserBridge {
   }
 
   async captureScreenshot(): Promise<string> {
-    const vp = await this.getViewport().catch(() => null);
-    const params: Record<string, unknown> = {
+    // Avoid passing clip+scale: in newer Chrome versions, clip+scale triggers a visible viewport flash
+    // and can disrupt CDP mouse hit-testing on the tab.
+    const res = await this.send('Page.captureScreenshot', {
       format: 'jpeg',
-      quality: 50,
-    };
-    if (vp && vp.width > 800) {
-      params.clip = {
-        x: 0,
-        y: 0,
-        width: vp.width,
-        height: vp.height,
-        scale: Math.min(1, 800 / vp.width),
-      };
-    }
-    const res = await this.send('Page.captureScreenshot', params);
+      quality: 45,
+    });
     return String(res.data || '');
   }
 
@@ -254,15 +247,12 @@ export class CdpBrowserBridge implements BrowserBridge {
     if (event.type === 'down') {
       this.isMouseDown = true;
       this.activeButton = button;
-      // Pipeline mouseMoved + mousePressed without waiting between them for lower click latency
-      const moveP = this.send('Input.dispatchMouseEvent', {
+      await this.send('Input.dispatchMouseEvent', {
         type: 'mouseMoved',
         x,
         y,
-        button: 'none',
-        buttons: 0,
       });
-      const downP = this.send('Input.dispatchMouseEvent', {
+      await this.send('Input.dispatchMouseEvent', {
         type: 'mousePressed',
         x,
         y,
@@ -270,7 +260,6 @@ export class CdpBrowserBridge implements BrowserBridge {
         buttons: button === 'left' ? 1 : 2,
         clickCount: 1,
       });
-      await Promise.all([moveP, downP]);
     } else if (event.type === 'move') {
       await this.send('Input.dispatchMouseEvent', {
         type: 'mouseMoved',
