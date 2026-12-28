@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 
 export type TunnelMode = 'off' | 'auto' | 'cloudflared' | 'localhost-run';
 
@@ -30,13 +31,26 @@ export async function startPublicTunnel(
   }
 }
 
+function resolveCloudflaredBin(): string {
+  if (process.platform === 'win32') {
+    const candidates = [
+      'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
+      'C:\\Program Files\\cloudflared\\cloudflared.exe',
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return 'cloudflared';
+}
+
 function spawnCloudflared(port: number): Promise<ActiveTunnel> {
   return spawnAndMatchUrl({
     provider: 'cloudflared',
-    command: 'cloudflared',
+    command: resolveCloudflaredBin(),
     args: ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`],
     regex: /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
-    timeoutMs: 12000,
+    timeoutMs: 15000,
   });
 }
 

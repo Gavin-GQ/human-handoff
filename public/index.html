@@ -544,6 +544,19 @@
     }
 
     window.addEventListener('resize', renderFrame);
+
+    // Fast-path: load initial frame over plain HTTP immediately while WebSocket handshakes
+    (function loadInitialHttpFrame() {
+      const img = new Image();
+      img.onload = () => {
+        if (!latestImg) {
+          latestImg = img;
+          renderFrame();
+        }
+      };
+      img.src = `/api/frame/${token}?t=${Date.now()}`;
+    })();
+
     connect();
   </script>
 </body>

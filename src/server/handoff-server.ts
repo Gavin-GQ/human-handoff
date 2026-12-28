@@ -251,6 +251,24 @@ export class HandoffServer {
       return;
     }
 
+    const frameMatch = pathname.match(/^\/api\/frame\/([a-f0-9]+)$/);
+    if (req.method === 'GET' && frameMatch) {
+      const internal = this.sessions.get(frameMatch[1]);
+      if (!internal || !internal.latestFrame) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const buf = Buffer.from(internal.latestFrame.data, 'base64');
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Content-Length': buf.length,
+        'Cache-Control': 'no-store',
+      });
+      res.end(buf);
+      return;
+    }
+
     const infoMatch = pathname.match(/^\/api\/session\/([a-f0-9]+)$/);
     if (req.method === 'GET' && infoMatch) {
       const internal = this.sessions.get(infoMatch[1]);
