@@ -27,9 +27,9 @@ mcp.tool(
       .optional()
       .describe('Optional context such as current URL, browser name, or task step'),
     provider: z
-      .enum(['remote', 'cdp'])
+      .enum(['remote', 'webrtc', 'cdp'])
       .optional()
-      .describe('Handoff provider: "remote" (default, Direction A via RustDesk/remote desktop, browser-agnostic) or "cdp" (legacy Chromium CDP)'),
+      .describe('Handoff provider: "webrtc" (zero-install mobile H5 60fps desktop stream), "remote" (RustDesk/remote desktop app), or "cdp" (legacy)'),
     timeoutSec: z
       .number()
       .int()
@@ -42,6 +42,43 @@ mcp.tool(
   },
   async ({ reason, context, provider, timeoutSec, cdpUrl, targetId }) => {
     const mode = provider || config.provider;
+
+    if (mode === 'webrtc') {
+      try {
+        const { session, notifications, waitForCompletion } =
+          await handoffServer.createWebRtcHandoff({
+            reason,
+            context,
+            ttlSec: timeoutSec,
+          });
+        const finalSession = await waitForCompletion();
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(
+                {
+                  sessionId: finalSession.id,
+                  provider: 'webrtc',
+                  status: finalSession.status,
+                  durationMs: finalSession.durationMs,
+                  note: finalSession.note || null,
+                  handoffUrl: session.handoffUrl,
+                  notifications,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify({ error: (err as Error).message }, null, 2) }],
+        };
+      }
+    }
 
     if (mode === 'remote') {
       try {

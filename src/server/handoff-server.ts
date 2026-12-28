@@ -7,6 +7,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { buildRemoteTarget, type AppConfig } from '../config.js';
 import { notifyHuman, type NotifyChannelResult } from '../notify/notifier.js';
 import { startPublicTunnel, type ActiveTunnel } from '../tunnel/tunnel.js';
+import { WebRtcSidecar } from '../webrtc/sidecar.js';
 import type {
   BoundingBox,
   BrowserBridge,
@@ -59,8 +60,10 @@ export class HandoffServer {
   private sessionsById = new Map<string, InternalSession>();
   private htmlPath: string;
   private controlHtmlPath: string;
+  private webrtcHtmlPath: string;
   private actualPort: number;
   private tunnel: ActiveTunnel | null = null;
+  private webrtcSidecar: WebRtcSidecar | null = null;
 
   constructor(private readonly config: AppConfig) {
     this.actualPort = config.port;
@@ -71,6 +74,10 @@ export class HandoffServer {
     const ctrl1 = path.resolve(__dirname, '../../public/control.html');
     const ctrl2 = path.resolve(process.cwd(), 'public/control.html');
     this.controlHtmlPath = fs.existsSync(ctrl1) ? ctrl1 : ctrl2;
+
+    const rtc1 = path.resolve(__dirname, '../../public/webrtc.html');
+    const rtc2 = path.resolve(process.cwd(), 'public/webrtc.html');
+    this.webrtcHtmlPath = fs.existsSync(rtc1) ? rtc1 : rtc2;
   }
 
   async start(): Promise<void> {
@@ -165,6 +172,80 @@ export class HandoffServer {
       handoffUrl,
       remoteTarget,
       viewport: { width: 0, height: 0, dpr: 1, title: remoteTarget.deviceName, url: options.context || '' },
+      focusBox: null,
+      detection: null,
+    };
+
+    let resolveWait!: (s: HandoffSession) => void;
+    const promise = new Promise<HandoffSession>((resolve) => {
+      resolveWait = resolve;
+    });
+
+    const timer = setTimeout(() => {
+      this.finishSession(token, 'timeout', 'Timed out waiting for human completion').catch(
+        () => {}
+      );
+    }, ttlMs);
+
+    const internal: InternalSession = {
+      data: sessionData,
+      bridge: null,
+      clients: new Map(),
+      timer,
+      resolveWait,
+      promise,
+      screencastActive: false,
+      latestFrame: null,
+    };
+
+    this.sessions.set(token, internal);
+    this.sessionsById.set(id, internal);
+
+    const notifications = await notifyHuman(sessionData, this.config);
+
+    return {
+      session: { ...sessionData },
+      notifications,
+      waitForCompletion: () => promise,
+    };
+  }
+
+  /**
+   * Stage 2 (Direction B): System-level WebRTC desktop streaming + OS-level real mouse/keyboard.
+   * Zero mobile app installation required — works in any mobile browser across Edge, Chrome, Firefox & desktop apps.
+   */
+  async createWebRtcHandoff(options: CreateHandoffOptions): Promise<CreatedHandoff> {
+    await this.start();
+
+    if (!this.webrtcSidecar) {
+      this.webrtcSidecar = new WebRtcSidecar();
+    }
+    const screen = await this.webrtcSidecar.start();
+
+    const id = `hf_${crypto.randomBytes(6).toString('hex')}`;
+    const token = crypto.randomBytes(20).toString('hex');
+    const now = Date.now();
+    const ttlMs = Math.max(15, options.ttlSec || this.config.sessionTtlSec) * 1000;
+    const handoffUrl = `${this.getBaseUrl()}/h/${token}`;
+
+    const sessionData: HandoffSession = {
+      id,
+      token,
+      provider: 'webrtc',
+      reason: options.reason,
+      context: options.context,
+      status: 'waiting',
+      createdAt: now,
+      expiresAt: now + ttlMs,
+      handoffUrl,
+      remoteTarget: null,
+      viewport: {
+        width: screen.width,
+        height: screen.height,
+        dpr: 1,
+        title: `${this.config.remote.deviceName} (WebRTC)`,
+        url: options.context || '',
+      },
       focusBox: null,
       detection: null,
     };
@@ -315,16 +396,54 @@ export class HandoffServer {
     const pageMatch = pathname.match(/^\/h\/([a-f0-9]+)\/?$/);
     if (req.method === 'GET' && pageMatch) {
       const internal = this.sessions.get(pageMatch[1]);
-      const isRemote = !internal || internal.data.provider === 'remote';
-      if (internal && internal.data.status === 'waiting' && isRemote) {
+      const provider = internal?.data.provider || 'remote';
+      if (internal && internal.data.status === 'waiting' && provider !== 'cdp') {
         internal.data.status = 'connected';
       }
-      const html = fs.readFileSync(isRemote ? this.controlHtmlPath : this.htmlPath, 'utf8');
+      const targetHtml =
+        provider === 'webrtc'
+          ? this.webrtcHtmlPath
+          : provider === 'cdp'
+            ? this.htmlPath
+            : this.controlHtmlPath;
+      const html = fs.readFileSync(targetHtml, 'utf8');
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
       });
       res.end(html);
+      return;
+    }
+
+    const offerMatch = pathname.match(/^\/api\/session\/([a-f0-9]+)\/offer$/);
+    if (req.method === 'POST' && offerMatch) {
+      const internal = this.sessions.get(offerMatch[1]);
+      if (!internal || this.isTerminal(internal.data.status) || internal.data.provider !== 'webrtc') {
+        res.writeHead(410, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'WebRTC session inactive' }));
+        return;
+      }
+      if (!this.webrtcSidecar) {
+        this.webrtcSidecar = new WebRtcSidecar();
+        await this.webrtcSidecar.start();
+      }
+      const body = await readJsonBody(req);
+      const iceServers: Array<Record<string, unknown>> = [];
+      if (this.config.webrtc.turnUrl) {
+        iceServers.push({
+          urls: this.config.webrtc.turnUrl,
+          username: this.config.webrtc.turnUsername || undefined,
+          credential: this.config.webrtc.turnCredential || undefined,
+        });
+      }
+      const answer = await this.webrtcSidecar.exchangeOffer({
+        sdp: body.sdp,
+        type: body.type,
+        fps: this.config.webrtc.fps,
+        iceServers,
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(answer));
       return;
     }
 
@@ -369,7 +488,9 @@ export class HandoffServer {
         return;
       }
       const body = await readJsonBody(req);
-      if (internal.bridge && body.type === 'pointer' && body.event) {
+      if (internal.data.provider === 'webrtc' && this.webrtcSidecar) {
+        await this.webrtcSidecar.sendInput(body);
+      } else if (internal.bridge && body.type === 'pointer' && body.event) {
         await internal.bridge.dispatchPointer(body.event as RemotePointerEvent);
         if ((body.event as RemotePointerEvent).type === 'up') {
           this.scheduleFreshFrame(internal, 180);
@@ -570,6 +691,9 @@ export class HandoffServer {
       internal.screencastActive = false;
       await internal.bridge.stopScreencast().catch(() => {});
     }
+    if (internal.data.provider === 'webrtc' && this.webrtcSidecar) {
+      await this.webrtcSidecar.stopSessions().catch(() => {});
+    }
 
     const donePayload = JSON.stringify({
       type: 'done',
@@ -602,6 +726,10 @@ export class HandoffServer {
       if (!this.isTerminal(internal.data.status)) {
         await this.finishSession(token, 'cancelled', 'Server shutting down').catch(() => {});
       }
+    }
+    if (this.webrtcSidecar) {
+      await this.webrtcSidecar.stop().catch(() => {});
+      this.webrtcSidecar = null;
     }
     if (this.tunnel) {
       await this.tunnel.close().catch(() => {});

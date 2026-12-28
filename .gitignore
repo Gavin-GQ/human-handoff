@@ -4,3 +4,6 @@ dist/
 *.log
 .DS_Store
 Thumbs.db
+webrtc-agent/.venv/
+**/__pycache__/
+*.pyc

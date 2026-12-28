@@ -9,6 +9,23 @@ async function main() {
   const reason = process.argv[2] || 'AI 遇到人机验证，请远程操作电脑完成后点击继续';
   const context = process.argv[3];
 
+  if (config.provider === 'webrtc') {
+    console.error(
+      `[human-handoff] Starting Stage 2 (WebRTC) desktop stream (${config.webrtc.fps}fps, OS-level mouse/keyboard)...`
+    );
+    const { session, waitForCompletion } = await server.createWebRtcHandoff({
+      reason,
+      context,
+    });
+    console.error(`[human-handoff] Mobile WebRTC H5 URL: ${session.handoffUrl}`);
+    const result = await waitForCompletion();
+    console.error(
+      `[human-handoff] Finished! status="${result.status}", duration=${((result.durationMs || 0) / 1000).toFixed(1)}s${result.note ? `, note="${result.note}"` : ''}`
+    );
+    await server.close();
+    return;
+  }
+
   if (config.provider === 'remote') {
     console.error(
       `[human-handoff] Starting Direction A (remote) handoff via ${config.remote.app} (device: ${config.remote.deviceName})...`

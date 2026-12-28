@@ -1,4 +1,4 @@
-export type HandoffProvider = 'remote' | 'cdp';
+export type HandoffProvider = 'remote' | 'webrtc' | 'cdp';
 export type RemoteAppKind = 'rustdesk' | 'todesk' | 'anydesk' | 'moonlight' | 'custom';
 
 export interface BoundingBox {

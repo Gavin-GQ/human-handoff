@@ -13,6 +13,12 @@ export interface AppConfig {
     deviceName: string;
     customDeepLink: string;
   };
+  webrtc: {
+    fps: number;
+    turnUrl: string;
+    turnUsername: string;
+    turnCredential: string;
+  };
   visionModel: string;
   openaiApiKey: string;
   openaiBaseUrl: string;
@@ -116,7 +122,8 @@ export function loadConfig(): AppConfig {
       : 'off';
 
   const rawProvider = (process.env.HANDOFF_PROVIDER || 'remote').trim().toLowerCase();
-  const provider: HandoffProvider = rawProvider === 'cdp' ? 'cdp' : 'remote';
+  const provider: HandoffProvider =
+    rawProvider === 'webrtc' ? 'webrtc' : rawProvider === 'cdp' ? 'cdp' : 'remote';
 
   const rawApp = (process.env.REMOTE_APP || 'rustdesk').trim().toLowerCase();
   const app: RemoteAppKind =
@@ -135,6 +142,12 @@ export function loadConfig(): AppConfig {
       deviceId: (process.env.REMOTE_DEVICE_ID || '').trim(),
       deviceName: (process.env.REMOTE_DEVICE_NAME || os.hostname()).trim(),
       customDeepLink: (process.env.REMOTE_DEEP_LINK || '').trim(),
+    },
+    webrtc: {
+      fps: Math.max(10, Math.min(60, Number(process.env.WEBRTC_FPS || 24))),
+      turnUrl: (process.env.WEBRTC_TURN_URL || '').trim(),
+      turnUsername: (process.env.WEBRTC_TURN_USERNAME || '').trim(),
+      turnCredential: (process.env.WEBRTC_TURN_CREDENTIAL || '').trim(),
     },
     visionModel: process.env.VISION_MODEL || 'gpt-6.3-astra',
     openaiApiKey: (process.env.OPENAI_API_KEY || '').trim(),
