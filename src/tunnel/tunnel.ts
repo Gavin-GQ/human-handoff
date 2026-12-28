@@ -48,9 +48,11 @@ function spawnCloudflared(port: number): Promise<ActiveTunnel> {
   return spawnAndMatchUrl({
     provider: 'cloudflared',
     command: resolveCloudflaredBin(),
-    args: ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`],
+    args: ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', `http://127.0.0.1:${port}`],
     regex: /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/i,
-    timeoutMs: 15000,
+    readyRegex: /Registered tunnel connection/i,
+    postReadyDelayMs: 1500,
+    timeoutMs: 25000,
   });
 }
 
@@ -82,6 +84,8 @@ function spawnAndMatchUrl(opts: {
   command: string;
   args: string[];
   regex: RegExp;
+  readyRegex?: RegExp;
+  postReadyDelayMs?: number;
   timeoutMs: number;
 }): Promise<ActiveTunnel> {
   return new Promise((resolve, reject) => {
@@ -98,22 +102,14 @@ function spawnAndMatchUrl(opts: {
 
     let settled = false;
     let outputBuf = '';
+    let matchedUrl: string | null = null;
 
-    const timer = setTimeout(() => {
+    const finish = (url: string) => {
       if (settled) return;
       settled = true;
-      child.kill();
-      reject(new Error(`Tunnel (${opts.provider}) timed out after ${opts.timeoutMs}ms`));
-    }, opts.timeoutMs);
-
-    const onData = (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      outputBuf += text;
-      const match = outputBuf.match(opts.regex);
-      if (match && !settled) {
-        settled = true;
-        clearTimeout(timer);
-        const url = match[0].replace(/\/+$/, '');
+      clearTimeout(timer);
+      const delay = opts.postReadyDelayMs || 0;
+      setTimeout(() => {
         console.error(`[tunnel] Public HTTPS tunnel ready (${opts.provider}): ${url}`);
         resolve({
           url,
@@ -124,6 +120,31 @@ function spawnAndMatchUrl(opts: {
             }
           },
         });
+      }, delay);
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      if (matchedUrl) {
+        finish(matchedUrl);
+        return;
+      }
+      settled = true;
+      child.kill();
+      reject(new Error(`Tunnel (${opts.provider}) timed out after ${opts.timeoutMs}ms`));
+    }, opts.timeoutMs);
+
+    const onData = (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      outputBuf += text;
+      if (!matchedUrl) {
+        const match = outputBuf.match(opts.regex);
+        if (match) {
+          matchedUrl = match[0].replace(/\/+$/, '');
+        }
+      }
+      if (matchedUrl && (!opts.readyRegex || opts.readyRegex.test(outputBuf))) {
+        finish(matchedUrl);
       }
     };
 
