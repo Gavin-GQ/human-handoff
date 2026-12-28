@@ -34,6 +34,7 @@ test('detectFocusRegion falls back to DOM heuristic when no API key is configure
 test('HandoffServer end-to-end WebSocket streaming, pointer forwarding, and resume', async () => {
   const config = loadConfig();
   config.port = 0; // ephemeral free port
+  config.tunnelMode = 'off';
   config.openaiApiKey = '';
   config.notifications = {
     barkUrl: '',

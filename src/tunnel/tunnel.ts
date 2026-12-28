@@ -58,7 +58,7 @@ function spawnLocalhostRun(port: number): Promise<ActiveTunnel> {
       `80:127.0.0.1:${port}`,
       'nokey@localhost.run',
     ],
-    regex: /https:\/\/[a-z0-9-]+\.lhr\.life/i,
+    regex: /https:\/\/[a-z0-9.-]+\.lhr\.life/i,
     timeoutMs: 15000,
   });
 }
@@ -74,7 +74,7 @@ function spawnAndMatchUrl(opts: {
     let child: ChildProcess;
     try {
       child = spawn(opts.command, opts.args, {
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
     } catch (err) {
