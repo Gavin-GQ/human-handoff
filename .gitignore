@@ -1,9 +1,12 @@
-node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
 dist/
+build/
+.pytest_cache/
 .env
 *.log
 .DS_Store
 Thumbs.db
-webrtc-agent/.venv/
-**/__pycache__/
-*.pyc

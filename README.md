@@ -1,90 +1,146 @@
-# Human Handoff · AI Agent 远程人机协同接管中心（MCP）
+# Human Handoff
 
-> **AI 挂机遇到人机验证、登录授权或二次确认时，不再静默卡死。**
-> 秒级推送一次性加密链接到你的手机与手表（飞书 / Telegram / 企业微信 / ntfy / Bark），**手机端零安装任何 App**，直接在手机浏览器通过 **WebRTC 实时视频流 + 操作系统级真实键鼠** 接管电脑——**不挑浏览器（Edge / Chrome / Firefox / 任意桌面软件全支持）、不挑验证形态（弹窗 / 行内局部 / 全页验证全通吃）**，完成后一键唤醒 AI 无缝续跑。
+**Local-First Human-in-the-Loop MCP for AI Agents** — 1-tap mobile approvals & zero-install browser screen takeover for Codex, Claude Code, Cursor, and local agents.
 
----
-
-## 核心特性（v0.3 · 可插拔多通道架构）
-
-### 1. 公共大脑层
-- **标准 MCP Server (`stdio`)**：开箱接入 Antigravity、Cursor、Claude Desktop、Windsurf 及任意支持 MCP 的 AI Agent。
-- **多渠道秒级推送**：原生支持 **飞书卡片**、**Telegram Bot**、**企业微信**、**ntfy（Android + Samsung Watch / Wear OS）**、**Bark（iPhone + Apple Watch）** 及通用 Webhook。
-- **零配置公网 HTTPS 隧道**：内置 `cloudflared`（HTTP/2 协议 + 边缘连接就绪校验）与 `localhost.run` 兜底，出门用 5G 或免开 VPN 都能秒开。
-- **一次性安全会话**：20 字节随机 Token，默认 3 分钟自动过期销毁。
-
-### 2. 可插拔接管通道（`HANDOFF_PROVIDER`）
-- **`webrtc`（默认推荐 · 手机零安装）**：
-  - 电脑端通过轻量 Python Sidecar（`mss` + `aiortc` + `PyAV`）实时推送桌面 WebRTC 视频流，通过 DataChannel 接收操作并调用 Windows 原生 `user32.dll SendInput` 注入物理级真实鼠标/键盘。
-  - 手机端直接在浏览器 `<video>` 硬件解码播放，内置 **双指捏合缩放（1x~4x）与平移**、**👆 直接触摸 / 🖱️ 精准光标一键切换**、**右侧独立滚轮条**、**折叠键盘抽屉** 及 **底部一键「✅ 我已完成，让 AI 继续」**。
-- **`remote`（可选 · 联动成熟远控）**：通过极简 5KB 手机端控制卡一键唤起 RustDesk / ToDesk / AnyDesk / Moonlight 接管电脑。
-- **`cdp`（可选 · 遗留模式）**：直连 Chromium CDP 调试端口。
+[中文文档 (Chinese Docs)](./README.zh-CN.md)
 
 ---
 
-## 快速开始
+## Why Human Handoff?
 
-### 1. 安装 Node.js 与 WebRTC 依赖
+You kick off an autonomous AI agent task and walk away. Twenty minutes later you come back only to find it stalled on step 1 — waiting on a CAPTCHA, QR code login, 2FA prompt, or a high-risk confirmation.
+
+**Human Handoff** gives your local AI agents a direct pager to your phone and smartwatch:
+
+1. **Instant Mobile & Watch Alerts (< 2s)** — Push via **Discord, Slack, Telegram, ntfy, Bark, Feishu, WeCom, or Webhook**.
+2. **Two First-Class MCP Tools**:
+   - `request_human_approval`: 1-tap **Approve / Reject** card (4KB, no video) before payments, emails, deletions, or deploys.
+   - `request_human_handoff`: **Zero-install mobile browser screen takeover** (WebRTC desktop video + OS-level real mouse/keyboard) — works with **any browser** (Chrome, Edge, Firefox, Safari) and **any desktop app** on **Windows, macOS, and Linux**.
+3. **Zero Black-Screen Guarantee** — If carrier 5G CGNAT or strict corporate firewalls block WebRTC UDP, the mobile UI automatically switches to a **live HTTPS frame stream after 5 seconds** with full touch, pinch-to-zoom, precision cursor, scroll rail, keyboard, and F5 refresh support.
+4. **Escalating Reminders When You Miss the First Alert** — Automatically re-notifies up to 5 times with elevated urgency, then goes silent the instant you open the link.
+
+---
+
+## Architecture & Privacy (100% Local-First)
+
+```mermaid
+flowchart LR
+    Agent["AI Agent<br/>(Codex / Claude Code / Cursor)"] -- "MCP (stdio)" --> Core["human-handoff (Local Python)"]
+    Core --> Notify["Discord / Slack / Telegram / ntfy"]
+    Core --> Tunnel["HTTPS Tunnel (cloudflared HTTP/2)"]
+    Notify -- "One-Time Link" --> Phone["Phone / Smartwatch"]
+    Phone -- "HTTPS + WebRTC / HTTPS Fallback" --> Tunnel
+    Tunnel --> Core
+```
+
+- **No central SaaS backend**: Nothing is stored on third-party servers. Video frames and inputs stream directly between your machine and your phone over TLS/DTLS.
+- **One-time 20-byte cryptographic tokens** with automatic expiration and instant teardown on completion.
+- **First-device cookie lock** (enabled by default): once your phone opens the link, any second device attempting to open the same URL receives `HTTP 403 Locked`.
+- **Optional 4-digit PIN gate** (`HANDOFF_PIN`) for extra security on shared networks.
+
+---
+
+## Quick Start (3 Minutes)
+
+### 1. Install (Single Python Runtime)
+
+Requires **Python 3.10+**:
 
 ```bash
-npm install
-cp .env.example .env
+git clone https://github.com/Gavin-GQ/human-handoff.git
+cd human-handoff
+python -m venv .venv
 
-# 安装 Stage 2 WebRTC 推流依赖（Python 3.10+）
-python -m venv webrtc-agent/.venv
-webrtc-agent/.venv/Scripts/python.exe -m pip install -r webrtc-agent/requirements.txt
+# Windows
+.venv\Scripts\python.exe -m pip install -e .
+# macOS / Linux
+.venv/bin/python -m pip install -e .
 ```
 
-*(推荐安装 Cloudflare 隧道以获得最佳公网速度：`winget install --id Cloudflare.cloudflared`)*
+*(Recommended for fastest global HTTPS tunnels: install `cloudflared` via `brew install cloudflared` on macOS or `winget install --id Cloudflare.cloudflared` on Windows.)*
 
-### 2. 配置 `.env`
-
-```env
-HANDOFF_PROVIDER=webrtc
-WEBRTC_FPS=24
-HANDOFF_TUNNEL=auto
-
-# 任选一个或多个推送渠道：
-FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/...
-TELEGRAM_BOT_TOKEN=...
-TELEGRAM_CHAT_ID=...
-NTFY_URL=https://ntfy.sh/你的私密主题名
-```
-
-### 3. 立刻真机体验（不挑任何浏览器）
+### 2. Run the Interactive Setup Wizard
 
 ```bash
-npm run dev:server "AI 遇到人机验证，请远程操作后点击继续"
+# Windows
+.venv\Scripts\human-handoff.exe setup
+# macOS / Linux
+.venv/bin/human-handoff setup
 ```
 
-1. 手机和手表 2 秒内收到推送；
-2. 直接点开链接进入 WebRTC 接管页（**手机无需装任何 App，免开 VPN**），双指缩放或切换精准光标完成操作；
-3. 点底部 **「✅ 我已完成，让 AI 继续」**，本地进程立刻唤醒返回 `status="resumed"`！
+This configures your preferred push channel (**Discord / Slack / Telegram / ntfy**), optional PIN & TURN relay, and prints exact copy-paste MCP commands for **Codex**, **Claude Code**, and **Cursor**.
 
-### 4. 作为 MCP Server 接入 AI Agent
-
-先编译项目：
+### 3. Test Live on Your Phone
 
 ```bash
-npm run build
+# Test 1-tap Approval Card
+human-handoff test --mode approval "Deploy v1.0.0 to production?"
+
+# Test Zero-Install Mobile Screen Takeover
+human-handoff test --mode takeover "Complete login verification on my desktop"
 ```
 
-在你的 MCP 客户端配置文件中添加：
+---
+
+## Connecting to AI Agents
+
+### Codex CLI
+
+```bash
+codex mcp add human-handoff -- /path/to/.venv/bin/python -m human_handoff.cli mcp
+```
+
+In `~/.codex/config.toml`, add a longer wait timeout so Codex patiently waits while you respond (including escalation retries):
+
+```toml
+[mcp_servers.human-handoff]
+tool_timeout_sec = 900
+```
+
+### Claude Code
+
+```bash
+claude mcp add human-handoff -- /path/to/.venv/bin/python -m human_handoff.cli mcp
+```
+
+### Cursor / Claude Desktop (`mcp.json`)
 
 ```json
 {
   "mcpServers": {
     "human-handoff": {
-      "command": "node",
-      "args": ["C:/Gavin/AI_projects/人机验证/dist/mcp/server.js"]
+      "command": "/path/to/.venv/bin/python",
+      "args": ["-m", "human_handoff.cli", "mcp"]
     }
   }
 }
 ```
 
-可用 MCP 工具：
-- `request_human_handoff`：挂起当前任务、向手机/手表推送一次性接管链接，等待人类完成操作并点击“继续”或“取消”后返回结果与备注。
-- `get_handoff_status`：查询当前或历史接管会话状态。
+### Recommended Agent Prompt / `AGENTS.md` Rule
+
+```markdown
+## Human-in-the-Loop Rules
+- When encountering a CAPTCHA, QR code login, 2FA prompt, or complex UI blocker, call `request_human_handoff` immediately and wait for `status == "resumed"`.
+- Before high-risk actions (payments, sending external emails/messages, deleting data, production deploys), call `request_human_approval` and proceed only if `status == "approved"`.
+```
+
+---
+
+## Optional: Free TURN Relay for 60fps Over Strict 5G CGNAT
+
+Even without a TURN server, Human Handoff **never shows a black screen** — it automatically switches to HTTPS live frames after 5 seconds. For full 24-30fps WebRTC video over strict mobile carrier NAT, configure a free TURN server (e.g. [Cloudflare Calls TURN](https://developers.cloudflare.com/calls/turn/), 1 TB/month free) in `.env`:
+
+```env
+WEBRTC_TURN_URL=turns:turn.cloudflare.com:5349?transport=tcp
+WEBRTC_TURN_USERNAME=...
+WEBRTC_TURN_CREDENTIAL=...
+```
+
+## Platform Notes
+
+- **Windows**: Native `user32.dll SendInput` (Per-Monitor DPI v2 aware, full Unicode support).
+- **macOS**: Grant **Accessibility** and **Screen Recording** permissions to your terminal/IDE under *System Settings → Privacy & Security*.
+- **Linux**: Requires an active X11 / XWayland display session (`DISPLAY`).
 
 ## License
 

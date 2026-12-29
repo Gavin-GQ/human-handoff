@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Human Handoff · Remote Control Card</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#141b27; --border:#26344d; --text:#eef3fb; --muted:#8b9bb4; --green:#22c55e; --blue:#3b82f6; --warn:#f59e0b; --danger:#ef4444; }
+    * { box-sizing: border-box; }
+    html, body { margin:0; padding:0; min-height:100dvh; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC",sans-serif; }
+    .wrap { max-width:500px; margin:0 auto; padding:18px 16px; display:flex; flex-direction:column; gap:14px; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; }
+    .timer { font-variant-numeric:tabular-nums; font-size:13px; font-weight:700; color:var(--warn); background:rgba(245,158,11,0.14); padding:5px 10px; border-radius:999px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:10px; }
+    .label { font-size:12px; color:var(--muted); font-weight:600; }
+    .reason { font-size:18px; font-weight:700; color:#fff; }
+    .btn { width:100%; border:none; border-radius:12px; padding:15px; font-size:16px; font-weight:700; cursor:pointer; text-align:center; text-decoration:none; display:block; }
+    .btn-blue { background:var(--blue); color:#fff; }
+    .btn-green { background:var(--green); color:#052e16; }
+    .btn-danger { background:rgba(239,68,68,0.14); color:#fca5a5; border:1px solid rgba(239,68,68,0.35); font-size:14px; padding:12px; }
+    input { width:100%; background:#0f1520; color:var(--text); border:1px solid var(--border); border-radius:10px; padding:11px; font-size:14px; outline:none; }
+    .done { display:none; text-align:center; padding:28px 16px; background:var(--card); border:1px solid var(--border); border-radius:16px; }
+    .done.show { display:block; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <span id="badge" class="label">🤖 Remote Handoff</span>
+      <span id="timer" class="timer">--:--</span>
+    </div>
+    <div id="main" style="display:flex;flex-direction:column;gap:14px;">
+      <section class="card">
+        <div id="reasonText" class="reason">Loading...</div>
+        <div id="deviceText" class="label"></div>
+        <a id="launchBtn" class="btn btn-blue" href="#">🖥️ Open Remote Desktop</a>
+      </section>
+      <section class="card">
+        <input id="noteInput" type="text" placeholder="Optional note..." />
+        <button id="resumeBtn" class="btn btn-green" type="button">✅ Done — Resume AI</button>
+        <button id="cancelBtn" class="btn btn-danger" type="button">Cancel</button>
+      </section>
+    </div>
+    <div id="done" class="done"><h2 id="doneTitle">Done</h2><p id="doneDesc" style="color:var(--muted);"></p></div>
+  </div>
+  <script>
+    const isZh = (navigator.language || '').toLowerCase().startsWith('zh');
+    const token = location.pathname.replace(/\/+$/, '').split('/').pop();
+    const timerEl = document.getElementById('timer');
+    const reasonText = document.getElementById('reasonText');
+    const deviceText = document.getElementById('deviceText');
+    const launchBtn = document.getElementById('launchBtn');
+    const noteInput = document.getElementById('noteInput');
+    const resumeBtn = document.getElementById('resumeBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const main = document.getElementById('main');
+    const done = document.getElementById('done');
+    const doneTitle = document.getElementById('doneTitle');
+    const doneDesc = document.getElementById('doneDesc');
+    if (isZh) {
+      resumeBtn.textContent = '✅ 我已完成，让 AI 继续';
+      cancelBtn.textContent = '取消任务';
+      noteInput.placeholder = '可选备注...';
+    }
+    let session = null;
+    function showDone(status) {
+      main.style.display = 'none'; done.classList.add('show');
+      doneTitle.textContent = status === 'resumed' ? (isZh ? '✅ 已唤醒 AI' : '✅ AI Resumed') : (isZh ? '已结束' : 'Closed');
+      doneDesc.textContent = isZh ? '可以关闭此页面。' : 'You can close this tab.';
+    }
+    async function act(a) {
+      resumeBtn.disabled = true; cancelBtn.disabled = true;
+      const r = await fetch(`/api/session/${token}/${a}`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ note: noteInput.value.trim() || undefined }) });
+      const d = await r.json().catch(() => ({}));
+      showDone(d.status || 'resumed');
+    }
+    resumeBtn.addEventListener('click', () => act('complete'));
+    cancelBtn.addEventListener('click', () => act('cancel'));
+    fetch(`/api/session/${token}`).then(r => r.ok ? r.json() : null).then(s => {
+      if (!s) { showDone('timeout'); return; }
+      session = s;
+      reasonText.textContent = s.reason;
+      if (s.remote_target) {
+        deviceText.textContent = `${s.remote_target.device_name} (${s.remote_target.app_label} ${s.remote_target.device_id || ''})`;
+        launchBtn.textContent = isZh ? `🖥️ 一键打开 ${s.remote_target.app_label}` : `🖥️ Open ${s.remote_target.app_label}`;
+        if (s.remote_target.deep_link) launchBtn.href = s.remote_target.deep_link;
+      }
+      setInterval(() => {
+        const left = Math.max(0, Math.floor((session.expires_at_ms - Date.now()) / 1000));
+        timerEl.textContent = `${String(Math.floor(left/60)).padStart(2,'0')}:${String(left%60).padStart(2,'0')}`;
+      }, 500);
+    });
+  </script>
+</body>
+</html>

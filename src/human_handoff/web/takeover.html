@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Human Handoff · Remote Takeover</title>
+  <style>
+    :root {
+      --bg: #080c14; --card: #121926; --border: #24324a; --text: #eef3fb;
+      --muted: #8b9bb4; --green: #22c55e; --blue: #3b82f6; --warn: #f59e0b; --danger: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+      overscroll-behavior: none; overflow: hidden;
+    }
+    .app { display: flex; flex-direction: column; height: 100dvh; max-width: 920px; margin: 0 auto; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 12px; background: var(--card); border-bottom: 1px solid var(--border); gap: 6px; flex-shrink: 0;
+    }
+    .status-group { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+    .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.fallback { background: var(--blue); box-shadow: 0 0 8px var(--blue); }
+    .dot.done { background: var(--muted); box-shadow: none; }
+    .timer {
+      font-variant-numeric: tabular-nums; font-size: 12px; color: var(--warn);
+      background: rgba(245, 158, 11, 0.14); padding: 2px 7px; border-radius: 999px;
+    }
+    .controls-right { display: flex; align-items: center; gap: 6px; }
+    .chip-btn {
+      background: rgba(59, 130, 246, 0.16); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.35);
+      border-radius: 999px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .chip-btn.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+    .reason-bar {
+      padding: 6px 12px; font-size: 12px; color: #dbe7f8; background: #0d1320;
+      border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+    }
+    .reason-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: rgba(139, 155, 180, 0.15); color: var(--muted); flex-shrink: 0; }
+    .stage-wrap {
+      flex: 1; position: relative; display: flex; align-items: center; justify-content: center;
+      overflow: hidden; background: #05080f; touch-action: none;
+    }
+    .video-shell {
+      position: relative; transform-origin: center center; will-change: transform;
+      display: flex; align-items: center; justify-content: center; max-width: 100%; max-height: 100%;
+    }
+    #remoteVideo, #fallbackImg {
+      display: block; max-width: 100vw; max-height: calc(100dvh - 155px);
+      width: auto; height: auto; background: #0f172a; border-radius: 6px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6); pointer-events: none;
+    }
+    #fallbackImg { display: none; }
+    .v-cursor {
+      position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
+      border: 2px solid #38bdf8; background: rgba(56, 189, 248, 0.25); box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+      pointer-events: none; display: none; z-index: 15;
+    }
+    .v-cursor::after {
+      content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px;
+      margin: -2px 0 0 -2px; border-radius: 50%; background: #fff;
+    }
+    .scroll-rail {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 30px; height: 120px;
+      border-radius: 999px; background: rgba(18, 25, 38, 0.8); border: 1px solid rgba(59, 130, 246, 0.35);
+      display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+      padding: 8px 0; font-size: 12px; color: #93c5fd; z-index: 18; touch-action: none;
+    }
+    .reset-zoom-btn {
+      position: absolute; left: 10px; bottom: 10px; background: rgba(18, 25, 38, 0.88); color: #e2e8f0;
+      border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600;
+      display: none; z-index: 18; cursor: pointer;
+    }
+    .loading-tip {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 14px; pointer-events: none; z-index: 10; padding: 20px; text-align: center;
+    }
+    .ripple {
+      position: fixed; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%;
+      border: 2px solid #22c55e; background: rgba(34, 197, 94, 0.25); pointer-events: none; display: none; z-index: 25;
+    }
+    .keyboard-drawer {
+      display: none; padding: 7px 10px; background: var(--card); border-top: 1px solid var(--border); gap: 6px; flex-shrink: 0;
+    }
+    .keyboard-drawer.open { display: flex; }
+    .keyboard-drawer input {
+      flex: 1; background: #080c14; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 14px; outline: none; user-select: text;
+    }
+    .keyboard-drawer button {
+      background: #233044; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .footer {
+      padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); background: var(--card);
+      border-top: 1px solid var(--border); display: flex; gap: 7px; flex-shrink: 0;
+    }
+    .btn { border: none; border-radius: 10px; padding: 12px; font-size: 15px; font-weight: 700; cursor: pointer; }
+    .btn:disabled { opacity: 0.45; }
+    .btn-primary { flex: 1; background: var(--green); color: #052e16; }
+    .btn-icon { background: #1e293b; color: var(--text); border: 1px solid var(--border); font-size: 14px; }
+    .btn-danger { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); font-size: 13px; }
+    .overlay, .pin-modal {
+      position: absolute; inset: 0; background: rgba(8, 12, 20, 0.94); display: none;
+      flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; z-index: 40;
+    }
+    .overlay.show, .pin-modal.show { display: flex; }
+    .pin-card {
+      width: 100%; max-width: 320px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .pin-card input {
+      text-align: center; font-size: 22px; letter-spacing: 6px; padding: 12px; border-radius: 10px;
+      border: 1px solid var(--border); background: #080c14; color: #fff; outline: none; user-select: text;
+    }
+    .pin-err { color: var(--danger); font-size: 12px; min-height: 16px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="status-group">
+        <span id="dot" class="dot"></span>
+        <span id="statusText">Connecting...</span>
+        <span id="timer" class="timer">--:--</span>
+      </div>
+      <div class="controls-right">
+        <button id="refreshBtn" class="chip-btn" type="button">🔄 F5</button>
+        <button id="modeBtn" class="chip-btn active" type="button">👆 Direct</button>
+      </div>
+    </header>
+
+    <div class="reason-bar">
+      <div id="reasonText" class="reason-text">Loading task...</div>
+      <span id="statsBadge" class="badge">Pinch to zoom</span>
+    </div>
+
+    <main id="stageWrap" class="stage-wrap">
+      <div id="loadingTip" class="loading-tip">Connecting live desktop stream...</div>
+      <div id="videoShell" class="video-shell">
+        <video id="remoteVideo" autoplay playsinline muted></video>
+        <img id="fallbackImg" alt="Live screen" />
+        <div id="vCursor" class="v-cursor"></div>
+      </div>
+
+      <div id="scrollRail" class="scroll-rail">
+        <span>▲</span><span id="scrollLabel" style="font-size:10px;opacity:0.75;">SCR</span><span>▼</span>
+      </div>
+      <button id="resetZoomBtn" class="reset-zoom-btn" type="button">🔍 1x Reset</button>
+
+      <div id="pinModal" class="pin-modal">
+        <div class="pin-card">
+          <h3 id="pinTitle" style="margin:0;">🔐 Enter PIN</h3>
+          <input id="pinInput" type="password" inputmode="numeric" maxlength="12" placeholder="••••" />
+          <div id="pinErr" class="pin-err"></div>
+          <button id="pinSubmitBtn" class="btn btn-primary" type="button">Unlock</button>
+        </div>
+      </div>
+
+      <div id="overlay" class="overlay">
+        <h2 id="overlayTitle">Done</h2>
+        <p id="overlayDesc">Your AI agent has resumed.</p>
+      </div>
+    </main>
+
+    <div id="keyboardDrawer" class="keyboard-drawer">
+      <input id="textInput" type="text" placeholder="Type text or 2FA code..." autocomplete="off" />
+      <button id="sendTextBtn" type="button">Send</button>
+      <button id="enterBtn" type="button">Enter</button>
+      <button id="bkspBtn" type="button">Del</button>
+    </div>
+
+    <footer class="footer">
+      <button id="kbToggleBtn" class="btn btn-icon" type="button">⌨️</button>
+      <button id="cancelBtn" class="btn btn-danger" type="button">Cancel</button>
+      <button id="resumeBtn" class="btn btn-primary" type="button">✅ Done — Resume AI</button>
+    </footer>
+  </div>
+
+  <div id="ripple" class="ripple"></div>
+
+  <script>
+    const isZh = (navigator.language || '').toLowerCase().startsWith('zh');
+    const T = isZh ? {
+      connecting: '正在建连...', liveRtc: 'WebRTC 实时', liveHttps: 'HTTPS 实时流',
+      direct: '👆 直接触摸', cursor: '🖱️ 精准光标', refresh: '🔄 刷新', sentF5: '已发 F5',
+      zoomHint: '双指可放大', loading: '正在连接实时桌面（5 秒无响应自动切 HTTPS 保底）...',
+      scroll: '滚', reset: '重置', cancel: '取消', resume: '✅ 我已完成，让 AI 继续',
+      kbPh: '输入文字或验证码...', send: '发送', enter: '回车', del: '退格',
+      pinTitle: '🔐 请输入访问 PIN 码', unlock: '解锁进入', pinBad: 'PIN 码错误',
+      doneResumed: '✅ 已唤醒 AI 继续执行', doneTimeout: '⏱️ 链接已过期', doneCancel: '已取消任务',
+      doneDesc: (s) => s ? `耗时 ${s} 秒，AI 已恢复后续任务。` : 'AI 已恢复后续任务。',
+      timeoutDesc: '该一次性链接已失效，请等待 AI 发起新请求。', cancelDesc: '已通知 AI 停止当前步骤。',
+    } : {
+      connecting: 'Connecting...', liveRtc: 'WebRTC Live', liveHttps: 'HTTPS Live',
+      direct: '👆 Direct', cursor: '🖱️ Cursor', refresh: '🔄 F5', sentF5: 'Sent F5',
+      zoomHint: 'Pinch to zoom', loading: 'Connecting live desktop (auto-switches to HTTPS after 5s)...',
+      scroll: 'SCR', reset: 'Reset', cancel: 'Cancel', resume: '✅ Done — Resume AI',
+      kbPh: 'Type text or 2FA code...', send: 'Send', enter: 'Enter', del: 'Del',
+      pinTitle: '🔐 Enter Session PIN', unlock: 'Unlock', pinBad: 'Incorrect PIN',
+      doneResumed: '✅ AI Agent Resumed', doneTimeout: '⏱️ Session Expired', doneCancel: 'Task Cancelled',
+      doneDesc: (s) => s ? `Completed in ${s}s. Your agent is running again.` : 'Your agent has resumed.',
+      timeoutDesc: 'This one-time link expired. Wait for a new agent prompt.', cancelDesc: 'Notified agent to stop.',
+    };
+
+    const token = location.pathname.replace(/\/+$/, '').split('/').pop();
+    const dot = document.getElementById('dot');
+    const statusText = document.getElementById('statusText');
+    const timerEl = document.getElementById('timer');
+    const reasonText = document.getElementById('reasonText');
+    const statsBadge = document.getElementById('statsBadge');
+    const refreshBtn = document.getElementById('refreshBtn');
+    const modeBtn = document.getElementById('modeBtn');
+    const stageWrap = document.getElementById('stageWrap');
+    const videoShell = document.getElementById('videoShell');
+    const video = document.getElementById('remoteVideo');
+    const fallbackImg = document.getElementById('fallbackImg');
+    const vCursor = document.getElementById('vCursor');
+    const loadingTip = document.getElementById('loadingTip');
+    const scrollRail = document.getElementById('scrollRail');
+    const resetZoomBtn = document.getElementById('resetZoomBtn');
+    const ripple = document.getElementById('ripple');
+    const overlay = document.getElementById('overlay');
+    const overlayTitle = document.getElementById('overlayTitle');
+    const overlayDesc = document.getElementById('overlayDesc');
+    const pinModal = document.getElementById('pinModal');
+    const pinInput = document.getElementById('pinInput');
+    const pinErr = document.getElementById('pinErr');
+    const pinSubmitBtn = document.getElementById('pinSubmitBtn');
+    const kbToggleBtn = document.getElementById('kbToggleBtn');
+    const keyboardDrawer = document.getElementById('keyboardDrawer');
+    const textInput = document.getElementById('textInput');
+    const sendTextBtn = document.getElementById('sendTextBtn');
+    const enterBtn = document.getElementById('enterBtn');
+    const bkspBtn = document.getElementById('bkspBtn');
+    const resumeBtn = document.getElementById('resumeBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+
+    // Apply i18n text
+    statusText.textContent = T.connecting;
+    refreshBtn.textContent = T.refresh;
+    modeBtn.textContent = T.direct;
+    statsBadge.textContent = T.zoomHint;
+    loadingTip.textContent = T.loading;
+    document.getElementById('scrollLabel').textContent = T.scroll;
+    textInput.placeholder = T.kbPh;
+    sendTextBtn.textContent = T.send;
+    enterBtn.textContent = T.enter;
+    bkspBtn.textContent = T.del;
+    cancelBtn.textContent = T.cancel;
+    resumeBtn.textContent = T.resume;
+    document.getElementById('pinTitle').textContent = T.pinTitle;
+    pinSubmitBtn.textContent = T.unlock;
+
+    let session = null;
+    let pc = null;
+    let dc = null;
+    let useFallback = false;
+    let fallbackActive = false;
+    let inputMode = 'direct';
+    let scale = 1, panX = 0, panY = 0;
+    let curNx = 0.5, curNy = 0.5;
+    let finished = false;
+
+    function activeMediaEl() {
+      return useFallback ? fallbackImg : video;
+    }
+
+    function applyTransform() {
+      videoShell.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+      resetZoomBtn.style.display = scale > 1.05 ? 'block' : 'none';
+      if (scale > 1.05) resetZoomBtn.textContent = `🔍 ${scale.toFixed(1)}x ${T.reset}`;
+    }
+
+    function updateVirtualCursorDom() {
+      vCursor.style.display = inputMode === 'cursor' ? 'block' : 'none';
+      vCursor.style.left = `${curNx * 100}%`;
+      vCursor.style.top = `${curNy * 100}%`;
+    }
+
+    function sendInput(payload) {
+      if (!useFallback && dc && dc.readyState === 'open') {
+        dc.send(JSON.stringify(payload));
+        return;
+      }
+      fetch(`/api/session/${token}/input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }
+
+    function clientToNormalized(clientX, clientY) {
+      const rect = activeMediaEl().getBoundingClientRect();
+      if (!rect.width || !rect.height) return { nx: 0.5, ny: 0.5 };
+      return {
+        nx: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+        ny: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+      };
+    }
+
+    function showRipple(x, y, on) {
+      if (!on) { ripple.style.display = 'none'; return; }
+      ripple.style.left = `${x}px`; ripple.style.top = `${y}px`; ripple.style.display = 'block';
+    }
+
+    // ===== Multi-touch Gesture Engine =====
+    const activePointers = new Map();
+    let pinchStartDist = 0, pinchStartScale = 1, pinchStartMid = { x: 0, y: 0 }, pinchStartPan = { x: 0, y: 0 };
+    let isPinching = false, singleStartPos = { x: 0, y: 0 }, singleLastPos = { x: 0, y: 0 };
+    let singleStartTime = 0, singleMoved = false, lastMoveSentAt = 0;
+
+    const getDist = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+
+    stageWrap.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.scroll-rail,.reset-zoom-btn,.overlay,.pin-modal')) return;
+      e.preventDefault();
+      stageWrap.setPointerCapture(e.pointerId);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 2) {
+        isPinching = true;
+        showRipple(0, 0, false);
+        const pts = Array.from(activePointers.values());
+        pinchStartDist = Math.max(10, getDist(pts[0], pts[1]));
+        pinchStartScale = scale;
+        pinchStartMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+        pinchStartPan = { x: panX, y: panY };
+        return;
+      }
+      if (activePointers.size === 1) {
+        isPinching = false;
+        singleStartPos = { x: e.clientX, y: e.clientY };
+        singleLastPos = { x: e.clientX, y: e.clientY };
+        singleStartTime = performance.now();
+        singleMoved = false;
+        if (inputMode === 'direct') {
+          showRipple(e.clientX, e.clientY, true);
+          const { nx, ny } = clientToNormalized(e.clientX, e.clientY);
+          sendInput({ type: 'pointer', event: { type: 'down', nx, ny, button: 'left' } });
+        }
+      }
+    });
+
+    stageWrap.addEventListener('pointermove', (e) => {
+      if (!activePointers.has(e.pointerId)) return;
+      e.preventDefault();
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.max(10, getDist(pts[0], pts[1]));
+        const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+        scale = Math.max(1, Math.min(4, pinchStartScale * (dist / pinchStartDist)));
+        panX = pinchStartPan.x + (mid.x - pinchStartMid.x);
+        panY = pinchStartPan.y + (mid.y - pinchStartMid.y);
+        if (scale <= 1.02) { scale = 1; panX = 0; panY = 0; }
+        applyTransform();
+        return;
+      }
+      if (activePointers.size === 1 && !isPinching) {
+        const dx = e.clientX - singleLastPos.x, dy = e.clientY - singleLastPos.y;
+        if (Math.hypot(e.clientX - singleStartPos.x, e.clientY - singleStartPos.y) > 6) singleMoved = true;
+        singleLastPos = { x: e.clientX, y: e.clientY };
+        const now = performance.now();
+        if (now - lastMoveSentAt < 25) return;
+        lastMoveSentAt = now;
+
+        if (inputMode === 'direct') {
+          showRipple(e.clientX, e.clientY, true);
+          const { nx, ny } = clientToNormalized(e.clientX, e.clientY);
+          sendInput({ type: 'pointer', event: { type: 'move', nx, ny, button: 'left' } });
+        } else {
+          const rect = activeMediaEl().getBoundingClientRect();
+          if (rect.width && rect.height) {
+            curNx = Math.max(0, Math.min(1, curNx + (dx * 1.15) / rect.width));
+            curNy = Math.max(0, Math.min(1, curNy + (dy * 1.15) / rect.height));
+            updateVirtualCursorDom();
+            sendInput({ type: 'pointer', event: { type: 'move', nx: curNx, ny: curNy } });
+          }
+        }
+      }
+    });
+
+    function handlePointerEnd(e) {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.delete(e.pointerId);
+      if (isPinching) { if (activePointers.size === 0) isPinching = false; return; }
+      showRipple(0, 0, false);
+      if (inputMode === 'direct') {
+        const { nx, ny } = clientToNormalized(e.clientX, e.clientY);
+        sendInput({ type: 'pointer', event: { type: 'up', nx, ny, button: 'left' } });
+      } else if (!singleMoved && performance.now() - singleStartTime < 300) {
+        sendInput({ type: 'pointer', event: { type: 'down', nx: curNx, ny: curNy, button: 'left' } });
+        setTimeout(() => sendInput({ type: 'pointer', event: { type: 'up', nx: curNx, ny: curNy, button: 'left' } }), 30);
+      }
+    }
+    stageWrap.addEventListener('pointerup', handlePointerEnd);
+    stageWrap.addEventListener('pointercancel', handlePointerEnd);
+
+    // ===== Scroll Rail =====
+    let railLastY = null;
+    scrollRail.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); scrollRail.setPointerCapture(e.pointerId); railLastY = e.clientY; });
+    scrollRail.addEventListener('pointermove', (e) => {
+      if (railLastY === null) return;
+      e.preventDefault(); e.stopPropagation();
+      const dy = e.clientY - railLastY;
+      if (Math.abs(dy) >= 10) { railLastY = e.clientY; sendInput({ type: 'pointer', event: { type: 'wheel', deltaY: Math.round(dy * 6) } }); }
+    });
+    scrollRail.addEventListener('pointerup', () => { railLastY = null; });
+    scrollRail.addEventListener('pointercancel', () => { railLastY = null; });
+
+    resetZoomBtn.addEventListener('click', () => { scale = 1; panX = 0; panY = 0; applyTransform(); });
+    refreshBtn.addEventListener('click', () => {
+      sendInput({ type: 'key', event: { type: 'key', key: 'F5' } });
+      refreshBtn.textContent = T.sentF5;
+      setTimeout(() => { refreshBtn.textContent = T.refresh; }, 1000);
+    });
+    modeBtn.addEventListener('click', () => {
+      inputMode = inputMode === 'direct' ? 'cursor' : 'direct';
+      modeBtn.textContent = inputMode === 'direct' ? T.direct : T.cursor;
+      modeBtn.classList.toggle('active', inputMode === 'direct');
+      updateVirtualCursorDom();
+    });
+    kbToggleBtn.addEventListener('click', () => { keyboardDrawer.classList.toggle('open'); if (keyboardDrawer.classList.contains('open')) textInput.focus(); });
+    sendTextBtn.addEventListener('click', () => { if (!textInput.value) return; sendInput({ type: 'key', event: { type: 'text', text: textInput.value } }); textInput.value = ''; });
+    enterBtn.addEventListener('click', () => sendInput({ type: 'key', event: { type: 'key', key: 'Enter' } }));
+    bkspBtn.addEventListener('click', () => sendInput({ type: 'key', event: { type: 'key', key: 'Backspace' } }));
+
+    function showDone(status, durationMs) {
+      finished = true;
+      fallbackActive = false;
+      dot.className = 'dot done';
+      resumeBtn.disabled = true; cancelBtn.disabled = true;
+      if (pc) { pc.close(); pc = null; }
+      const sec = durationMs ? (durationMs / 1000).toFixed(1) : '';
+      if (status === 'resumed') { overlayTitle.textContent = T.doneResumed; overlayDesc.textContent = T.doneDesc(sec); }
+      else if (status === 'timeout') { overlayTitle.textContent = T.doneTimeout; overlayDesc.textContent = T.timeoutDesc; }
+      else { overlayTitle.textContent = T.doneCancel; overlayDesc.textContent = T.cancelDesc; }
+      overlay.classList.add('show');
+    }
+
+    async function finish(action) {
+      resumeBtn.disabled = true; cancelBtn.disabled = true;
+      const res = await fetch(`/api/session/${token}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await res.json().catch(() => ({}));
+      showDone(data.status || (action === 'complete' ? 'resumed' : 'cancelled'), data.duration_ms);
+    }
+    resumeBtn.addEventListener('click', () => finish('complete'));
+    cancelBtn.addEventListener('click', () => finish('cancel'));
+
+    // ===== Automatic 5-Second HTTPS Live-Frame Fallback (0% Black Screen!) =====
+    async function activateHttpsFallback() {
+      if (fallbackActive || finished) return;
+      fallbackActive = true;
+      useFallback = true;
+      if (pc) { pc.close(); pc = null; }
+      video.style.display = 'none';
+      fallbackImg.style.display = 'block';
+      dot.className = 'dot fallback';
+      statusText.textContent = T.liveHttps;
+      statsBadge.textContent = 'HTTPS Fallback';
+
+      let frameNum = 0;
+      let prevUrl = null;
+      while (fallbackActive && !finished) {
+        const t0 = performance.now();
+        try {
+          const res = await fetch(`/api/session/${token}/frame?t=${Date.now()}`, { cache: 'no-store' });
+          if (res.status === 410) { showDone('timeout'); break; }
+          if (res.ok) {
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            await new Promise((resolve) => {
+              fallbackImg.onload = resolve;
+              fallbackImg.onerror = resolve;
+              fallbackImg.src = url;
+            });
+            if (prevUrl) URL.revokeObjectURL(prevUrl);
+            prevUrl = url;
+            loadingTip.style.display = 'none';
+            frameNum++;
+            statsBadge.textContent = `HTTPS #${frameNum} · ${Math.max(1, Math.round(blob.size / 1024))}KB`;
+          }
+        } catch {}
+        const elapsed = performance.now() - t0;
+        await new Promise((r) => setTimeout(r, Math.max(120, 320 - elapsed)));
+      }
+    }
+
+    async function startStream() {
+      const iceServers = session.ice_servers || [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+      ];
+      pc = new RTCPeerConnection({ iceServers });
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      dc = pc.createDataChannel('input', { ordered: true });
+
+      let rtcConnected = false;
+      const fallbackTimer = setTimeout(() => {
+        if (!rtcConnected && !finished) activateHttpsFallback();
+      }, 5000);
+
+      pc.ontrack = (ev) => {
+        if (useFallback) return;
+        video.srcObject = ev.streams[0];
+        video.play().catch(() => {});
+        loadingTip.style.display = 'none';
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (!pc || useFallback) return;
+        if (pc.connectionState === 'connected') {
+          rtcConnected = true;
+          clearTimeout(fallbackTimer);
+          dot.className = 'dot live';
+          statusText.textContent = T.liveRtc;
+          statsBadge.textContent = 'WebRTC · ' + T.zoomHint;
+        } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          clearTimeout(fallbackTimer);
+          activateHttpsFallback();
+        }
+      };
+
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await new Promise((resolve) => {
+          if (pc.iceGatheringState === 'complete') return resolve();
+          const t = setTimeout(resolve, 2200);
+          pc.addEventListener('icegatheringstatechange', () => {
+            if (pc.iceGatheringState === 'complete') { clearTimeout(t); resolve(); }
+          });
+        });
+
+        const ansRes = await fetch(`/api/session/${token}/offer`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type }),
+        });
+        if (!ansRes.ok) { activateHttpsFallback(); return; }
+        const answer = await ansRes.json();
+        if (!useFallback && pc) {
+          await pc.setRemoteDescription(new RTCSessionDescription({ sdp: answer.sdp, type: answer.type }));
+        }
+      } catch {
+        activateHttpsFallback();
+      }
+    }
+
+    function startTimer() {
+      const tick = () => {
+        if (!session || finished) return;
+        const left = Math.max(0, Math.floor((session.expires_at_ms - Date.now()) / 1000));
+        timerEl.textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+        if (left === 0) showDone('timeout');
+      };
+      tick();
+      setInterval(tick, 500);
+    }
+
+    pinSubmitBtn.addEventListener('click', async () => {
+      pinErr.textContent = '';
+      const res = await fetch(`/api/session/${token}/unlock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pinInput.value.trim() }),
+      });
+      if (res.ok) {
+        pinModal.classList.remove('show');
+        const info = await fetch(`/api/session/${token}`);
+        if (info.ok) session = await info.json();
+        startStream();
+      } else {
+        pinErr.textContent = T.pinBad;
+      }
+    });
+
+    async function boot() {
+      const res = await fetch(`/api/session/${token}`);
+      if (!res.ok) { showDone('timeout'); return; }
+      session = await res.json();
+      if (['resumed', 'cancelled', 'timeout'].includes(session.status)) {
+        showDone(session.status, session.duration_ms);
+        return;
+      }
+      reasonText.textContent = session.reason;
+      startTimer();
+      if (session.pin_required && !session.pin_unlocked) {
+        pinModal.classList.add('show');
+        pinInput.focus();
+      } else {
+        startStream();
+      }
+    }
+    boot();
+  </script>
+</body>
+</html>
