@@ -75,7 +75,7 @@ class HandoffServer:
     def get_base_url(self) -> str:
         if self._tunnel:
             return self._tunnel.url
-        if self.config.port == 0:
+        if self.config.port == 0 or self._actual_port != self.config.port:
             return f"http://127.0.0.1:{self._actual_port}"
         return self.config.public_url
 
@@ -97,7 +97,20 @@ class HandoffServer:
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         site = web.TCPSite(runner, host=self.config.host, port=self.config.port)
-        await site.start()
+        try:
+            await site.start()
+        except OSError:
+            if self.config.port == 0:
+                raise
+            # Automatically fall back to an ephemeral free port so multiple agents (Codex/Cursor/CLI) never collide!
+            site = web.TCPSite(runner, host=self.config.host, port=0)
+            await site.start()
+            sockets_fb = site._server.sockets if site._server else []  # type: ignore[attr-defined]
+            fb_port = sockets_fb[0].getsockname()[1] if sockets_fb else 0
+            print(
+                f"[server] Port {self.config.port} already in use; automatically bound to free port {fb_port}",
+                file=sys.stderr,
+            )
 
         # Discover actual bound port (critical when config.port == 0 in tests)
         sockets = site._server.sockets if site._server else []  # type: ignore[attr-defined]
